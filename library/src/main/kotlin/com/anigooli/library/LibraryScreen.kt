@@ -95,9 +95,13 @@ import com.anigooli.downloads.DownloadsManagerScreen
 import com.imashnake.animite.api.anilist.sanitize.media.Media
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
 
 private const val COVER_ASPECT_RATIO = 0.7f
 private const val NAV_BAR_CLEARANCE_DP = 88
+private const val CHART_BAR_HEIGHT_DP = 10
+private const val PERCENT_MULTIPLIER = 100
 
 /**
  * Top-level Library tab housing both the Offline Personal Anime List (2/3/4 column views,
@@ -123,6 +127,7 @@ fun LibraryScreen(
 
     var showEditorSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showStatsSheet by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<AnimeWithGenres?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -186,6 +191,12 @@ fun LibraryScreen(
 
                 if (selectedTab == 0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showStatsSheet = true }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_bar_chart),
+                                contentDescription = "Library genre insights",
+                            )
+                        }
                         ColumnCountButton(
                             columns = uiState.columns,
                             onSelectColumns = viewModel::setColumns,
@@ -269,6 +280,7 @@ fun LibraryScreen(
                     uiState = uiState,
                     onSearchChange = viewModel::setSearchQuery,
                     onOpenFilters = { showFilterSheet = true },
+                    onSelectSort = viewModel::setSort,
                     onEditEntry = {
                         editingEntry = it
                         showEditorSheet = true
@@ -337,10 +349,31 @@ fun LibraryScreen(
             selectedStatuses = uiState.selectedStatuses,
             selectedGenreIds = uiState.selectedGenreIds,
             allGenres = uiState.allGenres,
+            statusCounts = uiState.statusCounts,
+            genreCounts = uiState.genreCounts,
+            filteredCount = uiState.entries.size,
+            totalCount = uiState.totalCount,
             onToggleStatus = viewModel::toggleStatusFilter,
             onToggleGenre = viewModel::toggleGenreFilter,
             onClearAll = viewModel::clearFilters,
             onDismiss = { showFilterSheet = false },
+        )
+    }
+
+    if (showStatsSheet) {
+        LibraryInsightsSheet(
+            uiState = uiState,
+            onFilterByGenre = { genreId ->
+                viewModel.clearFilters()
+                viewModel.toggleGenreFilter(genreId)
+                showStatsSheet = false
+            },
+            onFilterByStatus = { status ->
+                viewModel.clearFilters()
+                viewModel.toggleStatusFilter(status)
+                showStatsSheet = false
+            },
+            onDismiss = { showStatsSheet = false },
         )
     }
 
@@ -391,10 +424,13 @@ private fun OfflineListContent(
     uiState: OfflineListUiState,
     onSearchChange: (String) -> Unit,
     onOpenFilters: () -> Unit,
+    onSelectSort: (OfflineListSort) -> Unit,
     onEditEntry: (AnimeWithGenres) -> Unit,
     onOpenAniListPage: (Int) -> Unit,
     bottomPaddingDp: Int,
 ) {
+    var showSortDropdown by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -442,6 +478,61 @@ private fun OfflineListContent(
                         painter = painterResource(R.drawable.ic_filter_list),
                         contentDescription = "Filter library",
                     )
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+        ) {
+            val countText = if (uiState.isFiltered) {
+                "Showing ${uiState.entries.size} of ${uiState.totalCount} anime"
+            } else {
+                "${uiState.totalCount} anime in library"
+            }
+            Text(
+                text = countText,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Box {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showSortDropdown = true },
+                ) {
+                    Text(
+                        text = "Sort: ${uiState.sort.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = showSortDropdown,
+                    onDismissRequest = { showSortDropdown = false },
+                ) {
+                    OfflineListSort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            trailingIcon = if (uiState.sort == option) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null) }
+                            } else null,
+                            onClick = {
+                                onSelectSort(option)
+                                showSortDropdown = false
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -499,6 +590,10 @@ private fun OfflineListFilterSheet(
     selectedStatuses: Set<OfflineWatchStatus>,
     selectedGenreIds: Set<String>,
     allGenres: List<GenreEntity>,
+    statusCounts: Map<OfflineWatchStatus, Int>,
+    genreCounts: Map<String, Int>,
+    filteredCount: Int,
+    totalCount: Int,
     onToggleStatus: (OfflineWatchStatus) -> Unit,
     onToggleGenre: (String) -> Unit,
     onClearAll: () -> Unit,
@@ -541,10 +636,11 @@ private fun OfflineListFilterSheet(
             ) {
                 OfflineWatchStatus.entries.forEach { status ->
                     val isSelected = status in selectedStatuses
+                    val count = statusCounts[status] ?: 0
                     FilterChip(
                         selected = isSelected,
                         onClick = { onToggleStatus(status) },
-                        label = { Text(status.displayLabel) },
+                        label = { Text("${status.displayLabel} ($count)") },
                         leadingIcon = if (isSelected) {
                             { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else null,
@@ -561,11 +657,13 @@ private fun OfflineListFilterSheet(
                 ) {
                     allGenres.forEach { genre ->
                         val isSelected = genre.id in selectedGenreIds
+                        val count = genreCounts[genre.id] ?: 0
+                        val baseName = if (genre.isCustom) "${genre.name} ★" else genre.name
                         FilterChip(
                             selected = isSelected,
                             onClick = { onToggleGenre(genre.id) },
                             label = {
-                                Text(if (genre.isCustom) "${genre.name} ★" else genre.name)
+                                Text("$baseName ($count)")
                             },
                             leadingIcon = if (isSelected) {
                                 { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
@@ -581,11 +679,155 @@ private fun OfflineListFilterSheet(
                     .fillMaxWidth()
                     .padding(top = 4.dp),
             ) {
-                Text("Done")
+                Text("Show $filteredCount of $totalCount")
             }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryInsightsSheet(
+    uiState: OfflineListUiState,
+    onFilterByGenre: (String) -> Unit,
+    onFilterByStatus: (OfflineWatchStatus) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Library Insights",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${uiState.totalCount} total",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            if (uiState.totalCount == 0) {
+                Text(
+                    text = "Add anime to your library to see genre and status breakdowns.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text("By Watch Status", style = MaterialTheme.typography.labelLarge)
+                val maxStatusCount = uiState.statusCounts.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+                OfflineWatchStatus.entries.forEach { status ->
+                    val count = uiState.statusCounts[status] ?: 0
+                    if (count > 0) {
+                        val pct = (count * PERCENT_MULTIPLIER) / uiState.totalCount
+                        InsightBarRow(
+                            label = status.displayLabel,
+                            countText = "$count ($pct%)",
+                            fraction = count.toFloat() / maxStatusCount.toFloat(),
+                            barColor = MaterialTheme.colorScheme.secondary,
+                            onClick = { onFilterByStatus(status) },
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+                Text("Top Genres", style = MaterialTheme.typography.labelLarge)
+                if (uiState.genreStats.isEmpty()) {
+                    Text(
+                        text = "No genres assigned yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    uiState.genreStats.forEach { stat ->
+                        val pct = (stat.count * PERCENT_MULTIPLIER) / uiState.totalCount
+                        val barColor = parseHexColorOrNull(stat.genre.colorHex)
+                            ?: MaterialTheme.colorScheme.primary
+                        InsightBarRow(
+                            label = if (stat.genre.isCustom) "${stat.genre.name} ★" else stat.genre.name,
+                            countText = "${stat.count} ($pct%)",
+                            fraction = stat.fraction,
+                            barColor = barColor,
+                            onClick = { onFilterByGenre(stat.genre.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightBarRow(
+    label: String,
+    countText: String,
+    fraction: Float,
+    barColor: Color,
+    onClick: () -> Unit,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = countText,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(CHART_BAR_HEIGHT_DP.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(CHART_BAR_HEIGHT_DP.dp)
+                    .clip(CircleShape)
+                    .background(barColor),
+            )
+        }
+    }
+}
+
+private fun parseHexColorOrNull(hex: String): Color? = runCatching {
+    Color(android.graphics.Color.parseColor(hex))
+}.getOrNull()
 
 @Composable
 private fun OfflineAnimeCard(
@@ -746,6 +988,16 @@ private fun OfflineAnimeEditorSheet(
                 text = if (existing == null) "Add Offline Anime" else "Edit Entry",
                 style = MaterialTheme.typography.titleLarge,
             )
+            if (existing != null) {
+                val addedDate = remember(existing.anime.createdAt) {
+                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(existing.anime.createdAt))
+                }
+                Text(
+                    text = "Added on $addedDate",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             OutlinedTextField(
                 value = titleEnglish,

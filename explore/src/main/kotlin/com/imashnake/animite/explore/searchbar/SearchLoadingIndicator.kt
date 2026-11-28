@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,5 +49,36 @@ fun SearchLoadingBar(
                 trackColor = MaterialTheme.colorScheme.primary.copy(alpha = TRACK_ALPHA),
             )
         }
+    }
+}
+
+/**
+ * Live-updating result count label shown during and after search on both the Explore page
+ * and the floating search overlay.
+ */
+@Composable
+fun SearchResultCountBanner(
+    visible: Boolean,
+    isSearching: Boolean,
+    resultCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(ENTER_DURATION_MS)),
+        exit = fadeOut(animationSpec = tween(EXIT_DURATION_MS)),
+        modifier = modifier,
+    ) {
+        val noun = if (resultCount == 1) "result" else "results"
+        val label = if (isSearching) {
+            "Searching… $resultCount $noun found"
+        } else {
+            "$resultCount $noun found"
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

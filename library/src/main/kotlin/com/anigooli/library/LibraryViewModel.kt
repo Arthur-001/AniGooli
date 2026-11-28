@@ -29,15 +29,32 @@ private const val STOP_TIMEOUT_MS = 5_000L
 /** Sort modes for the offline personal anime list. */
 enum class OfflineListSort(val label: String) {
     RECENTLY_UPDATED("Recently Updated"),
+    DATE_ADDED_DESC("Date Added (Newest)"),
+    DATE_ADDED_ASC("Date Added (Oldest)"),
     TITLE_ASC("Title A–Z"),
     SCORE_DESC("Highest Score"),
     PROGRESS_DESC("Most Watched"),
 }
 
+/** Aggregated genre count for library insights visualization. */
+data class GenreStat(
+    val genre: GenreEntity,
+    val count: Int,
+    val fraction: Float,
+)
+
 /** UI state for the Library screen's offline personal anime list tab. */
 data class OfflineListUiState(
     /** Filtered and sorted anime entries. */
     val entries: List<AnimeWithGenres> = emptyList(),
+    /** Total number of anime in the offline library before filtering. */
+    val totalCount: Int = 0,
+    /** Total anime count per watch status across the entire offline library. */
+    val statusCounts: Map<OfflineWatchStatus, Int> = emptyMap(),
+    /** Total anime count per genre ID across the entire offline library. */
+    val genreCounts: Map<String, Int> = emptyMap(),
+    /** Genres with at least one anime, sorted descending by count for visualization. */
+    val genreStats: List<GenreStat> = emptyList(),
     /** All available genres (custom + default). */
     val allGenres: List<GenreEntity> = emptyList(),
     /** Active grid column count (2, 3, or 4), persisted in DataStore. */
@@ -55,6 +72,9 @@ data class OfflineListUiState(
 ) {
     /** Total number of active status and genre filters. */
     val activeFilterCount: Int get() = selectedStatuses.size + selectedGenreIds.size
+
+    /** True when either a search query or any status/genre filter is active. */
+    val isFiltered: Boolean get() = searchQuery.isNotBlank() || activeFilterCount > 0
 }
 
 /** ViewModel backing [LibraryScreen], [GenreManagerScreen], and [ConflictResolutionScreen]. */
@@ -109,14 +129,46 @@ class LibraryViewModel @Inject constructor(
                 item.genres.any { it.id in filter.genreIds }
             titleMatch && statusMatch && genreMatch
         }
+        val statusCounts = entries
+            .groupingBy { OfflineWatchStatus.safeParse(it.anime.status) }
+            .eachCount()
+        val genreCounts = buildMap<String, Int> {
+            entries.forEach { item ->
+                item.genres.forEach { genre ->
+                    put(genre.id, (get(genre.id) ?: 0) + 1)
+                }
+            }
+        }
+        val maxGenreCount = genreCounts.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+        val genreStats = genres
+            .mapNotNull { genre ->
+                val count = genreCounts[genre.id] ?: 0
+                if (count > 0) {
+                    GenreStat(
+                        genre = genre,
+                        count = count,
+                        fraction = count.toFloat() / maxGenreCount.toFloat(),
+                    )
+                } else {
+                    null
+                }
+            }
+            .sortedByDescending { it.count }
+
         val sorted = when (filter.sort) {
             OfflineListSort.RECENTLY_UPDATED -> filtered.sortedByDescending { it.anime.updatedAt }
+            OfflineListSort.DATE_ADDED_DESC -> filtered.sortedByDescending { it.anime.createdAt }
+            OfflineListSort.DATE_ADDED_ASC -> filtered.sortedBy { it.anime.createdAt }
             OfflineListSort.TITLE_ASC -> filtered.sortedBy { resolveDisplayTitle(it.anime, lang).lowercase() }
             OfflineListSort.SCORE_DESC -> filtered.sortedByDescending { it.anime.score ?: -1f }
             OfflineListSort.PROGRESS_DESC -> filtered.sortedByDescending { it.anime.episodesWatched }
         }
         OfflineListUiState(
             entries = sorted,
+            totalCount = entries.size,
+            statusCounts = statusCounts,
+            genreCounts = genreCounts,
+            genreStats = genreStats,
             allGenres = genres,
             columns = cols.coerceIn(2, 4),
             titleLanguage = lang,

@@ -11,10 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.exclude
@@ -26,7 +29,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.plus
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.unit.dp
@@ -102,7 +105,8 @@ fun SearchFrontDrop(
     )
 
     if (showOverlay) {
-        Box(
+        val layoutDirection = LocalLayoutDirection.current
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background.copy(alpha = 0.97f))
@@ -115,48 +119,72 @@ fun SearchFrontDrop(
             val results = searchState.results
             val isLoading = searchState.isSearching
 
-            if (results.isNotEmpty()) {
-                MediaMediumList(
-                    mediaMediumList = results,
-                    onItemClick = { id ->
-                        keyboardController?.hide()
-                        isExpanded = false
-                        isOverlayOpen = false
-                        onItemClick(id, searchMediaType, viewModel.getFallbackMeta(id))
-                    },
-                    shouldShowRank = false,
-                    cardSize = cardSize,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .imeNestedScroll()
-                        .consumeWindowInsets(
-                            PaddingValues(
-                                bottom = searchBarBottomPadding + insetPaddingValues.calculateBottomPadding()
-                            )
-                        ).imePadding(),
-                    contentPadding = PaddingValues(
-                        LocalPaddings.current.large
-                    ) + PaddingValues(
-                        bottom = LocalPaddings.current.large +
-                            dimensionResource(R.dimen.search_bar_height) +
-                            searchBarBottomPadding
-                    ) + insetPaddingValues,
-                )
-            } else if (!isLoading && !submittedQuery.isNullOrBlank()) {
-                Text(
-                    text = "No results found for \"$submittedQuery\"",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                )
-            }
-
-            SearchLoadingBar(
-                isSearching = isLoading,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = insetPaddingValues.calculateTopPadding()),
-            )
+            ) {
+                SearchLoadingBar(
+                    isSearching = isLoading,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SearchResultCountBanner(
+                    visible = !submittedQuery.isNullOrBlank() && (isLoading || results.isNotEmpty()),
+                    isSearching = isLoading,
+                    resultCount = results.size,
+                    modifier = Modifier.padding(
+                        horizontal = LocalPaddings.current.large +
+                            insetPaddingValues.calculateStartPadding(layoutDirection),
+                        vertical = LocalPaddings.current.tiny,
+                    ),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (results.isNotEmpty()) {
+                    MediaMediumList(
+                        mediaMediumList = results,
+                        onItemClick = { id ->
+                            keyboardController?.hide()
+                            isExpanded = false
+                            isOverlayOpen = false
+                            onItemClick(id, searchMediaType, viewModel.getFallbackMeta(id))
+                        },
+                        shouldShowRank = false,
+                        cardSize = cardSize,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .imeNestedScroll()
+                            .consumeWindowInsets(
+                                PaddingValues(
+                                    bottom = searchBarBottomPadding + insetPaddingValues.calculateBottomPadding()
+                                )
+                            ).imePadding(),
+                        contentPadding = PaddingValues(
+                            start = LocalPaddings.current.large +
+                                insetPaddingValues.calculateStartPadding(layoutDirection),
+                            end = LocalPaddings.current.large +
+                                insetPaddingValues.calculateEndPadding(layoutDirection),
+                            top = LocalPaddings.current.small,
+                            bottom = LocalPaddings.current.large +
+                                dimensionResource(R.dimen.search_bar_height) +
+                                searchBarBottomPadding +
+                                insetPaddingValues.calculateBottomPadding(),
+                        ),
+                    )
+                } else if (!isLoading && !submittedQuery.isNullOrBlank()) {
+                    Text(
+                        text = "No results found for \"$submittedQuery\"",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    )
+                }
+            }
         }
     }
 

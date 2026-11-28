@@ -138,6 +138,7 @@ import com.imashnake.animite.core.ui.ext.copy
 import com.imashnake.animite.core.ui.ext.horizontalOnly
 import com.imashnake.animite.explore.searchbar.SearchFallbackMeta
 import com.imashnake.animite.explore.searchbar.SearchLoadingBar
+import com.imashnake.animite.explore.searchbar.SearchResultCountBanner
 import com.imashnake.animite.media.ext.icon
 import com.imashnake.animite.media.ext.res
 import kotlinx.collections.immutable.ImmutableList
@@ -279,6 +280,15 @@ fun ExploreScreen(
 
             SearchLoadingBar(
                 isSearching = isSearching && !searchQuery.isNullOrBlank(),
+                modifier = Modifier.padding(horizontal = LocalPaddings.current.large + 12.dp),
+            )
+
+            val activeSearch = !searchQuery.isNullOrBlank()
+            val searchResultCount = explorePage?.data?.list?.size ?: 0
+            SearchResultCountBanner(
+                visible = activeSearch && (isSearching || explorePage is Resource.Success),
+                isSearching = isSearching,
+                resultCount = searchResultCount,
                 modifier = Modifier.padding(horizontal = LocalPaddings.current.large + 12.dp),
             )
 
