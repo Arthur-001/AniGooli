@@ -123,6 +123,7 @@ import androidx.compose.ui.util.fastMap
 import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.imashnake.animite.api.anilist.sanitize.media.Media
+import com.imashnake.animite.api.anilist.sanitize.media.Page
 import com.imashnake.animite.api.anilist.type.MediaType
 import com.imashnake.animite.api.preferences.PreferencesRepository
 import com.imashnake.animite.core.resource.Resource
@@ -198,13 +199,23 @@ fun ExploreScreen(
     val cardSize by viewModel.cardSize.collectAsState()
     val explorePerPage by viewModel.explorePerPage.collectAsState()
 
-    val scope = rememberCoroutineScope()
-    val currentPage = explorePage?.data?.info?.currentPage
-    var lastScrolledPage by rememberSaveable { mutableStateOf<Int?>(null) }
-    LaunchedEffect(currentPage) {
-        if (currentPage != null && lastScrolledPage != currentPage) {
-            lastScrolledPage = currentPage
-            listState.scrollToItem(0)
+    var lastLoadedPage by remember { mutableStateOf<Page?>(null) }
+    LaunchedEffect(explorePage) {
+        if (explorePage is Resource.Success) {
+            lastLoadedPage = explorePage.data
+        }
+    }
+    val displayedPage = (explorePage as? Resource.Success)?.data ?: lastLoadedPage
+    val isPageLoading = lastLoadedPage != null && explorePage is Resource.Loading
+    var pendingScrollToPaginator by remember { mutableStateOf(false) }
+    LaunchedEffect(displayedPage) {
+        if (pendingScrollToPaginator) {
+            pendingScrollToPaginator = false
+            val isPaginatorVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "paginator" }
+            val totalItems = listState.layoutInfo.totalItemsCount
+            if (!isPaginatorVisible && totalItems > 0) {
+                listState.scrollToItem(totalItems - 1)
+            }
         }
     }
 
@@ -280,7 +291,7 @@ fun ExploreScreen(
             }
 
             SearchLoadingBar(
-                isSearching = isSearching && !searchQuery.isNullOrBlank(),
+                isSearching = (isSearching && !searchQuery.isNullOrBlank()) || isPageLoading,
                 modifier = Modifier.padding(horizontal = LocalPaddings.current.large + 12.dp),
             )
 
@@ -333,7 +344,7 @@ fun ExploreScreen(
 
         Column(Modifier.padding(insetAndNavigationPaddingValues.horizontalOnly)) {
             AnimatedContent(
-                targetState = explorePage is Resource.Success,
+                targetState = displayedPage != null,
                 transitionSpec = {
                     fadeIn(tween(220))
                         .togetherWith(fadeOut(tween(220)))
@@ -355,7 +366,7 @@ fun ExploreScreen(
                         }
                     ) {
                         MediaMediumList(
-                            mediaMediumList = explorePage?.data?.list
+                            mediaMediumList = displayedPage?.list
                                 .orEmpty()
                                 .toImmutableList(),
                             onItemClick = { id ->
@@ -365,10 +376,10 @@ fun ExploreScreen(
                                     viewModel.getFallbackMeta(id),
                                 )
                             },
-                            pageInfo = explorePage?.data?.info,
+                            pageInfo = displayedPage?.info,
                             onPageChanged = { newPage ->
+                                pendingScrollToPaginator = true
                                 viewModel.setPage(newPage)
-                                scope.launch { listState.scrollToItem(0) }
                             },
                             shouldShowRank = true,
                             cardSize = cardSize,

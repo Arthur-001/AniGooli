@@ -16,10 +16,13 @@ class ExploreStateStore @Inject constructor() {
     val searchQuery = MutableStateFlow<String?>(null)
 
     /** Currently selected sort criterion. */
-    val selectedSort = MutableStateFlow(Media.Sort.POPULARITY)
+    val selectedSort = MutableStateFlow(Media.Sort.LATEST_EPISODES)
 
     /** Whether sort direction is descending. */
     val isDescending = MutableStateFlow(true)
+
+    /** Whether the persisted sort preference has been restored for this session. */
+    val hasLoadedSavedSort = MutableStateFlow(false)
 
     /** Currently selected media type name (ANIME or MANGA). */
     val mediaType = MutableStateFlow(MediaType.ANIME.name)

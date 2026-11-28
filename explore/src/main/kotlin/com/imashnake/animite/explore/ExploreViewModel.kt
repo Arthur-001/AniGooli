@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -211,6 +212,7 @@ class ExploreViewModel @Inject constructor(
 
         if (hasExplicitRouteArgs && savedStateHandle.get<Boolean>(KEY_ROUTE_APPLIED) != true) {
             savedStateHandle[KEY_ROUTE_APPLIED] = true
+            stateStore.hasLoadedSavedSort.value = true
             stateStore.searchQuery.value = null
             stateStore.mediaType.value = navArgs.mediaType ?: MediaType.ANIME.name
             val resolvedSort = if (navArgs.isLatestEpisodes) {
@@ -238,6 +240,29 @@ class ExploreViewModel @Inject constructor(
             _allStatuses.value?.let { all -> stateStore.allStatuses.value = all }
             stateStore.isAdult.value = navArgs.genre == "Hentai"
             stateStore.page.value = 1
+        } else if (!stateStore.hasLoadedSavedSort.value) {
+            viewModelScope.launch {
+                val savedSortName = preferencesRepository.exploreSort.firstOrNull()
+                val savedDescending = preferencesRepository.exploreSortDescending.firstOrNull() ?: true
+                val resolvedSort = savedSortName
+                    ?.let { Media.Sort.safeValueOf(it) }
+                    ?: Media.Sort.LATEST_EPISODES
+                val isManga = stateStore.mediaType.value == MediaType.MANGA.name
+                val effectiveSort = if (isManga &&
+                    (resolvedSort == Media.Sort.EPISODES || resolvedSort == Media.Sort.LATEST_EPISODES)
+                ) {
+                    Media.Sort.POPULARITY
+                } else {
+                    resolvedSort
+                }
+                stateStore.selectedSort.value = effectiveSort
+                stateStore.isDescending.value = if (effectiveSort == Media.Sort.LATEST_EPISODES) {
+                    true
+                } else {
+                    savedDescending
+                }
+                stateStore.hasLoadedSavedSort.value = true
+            }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -321,7 +346,10 @@ class ExploreViewModel @Inject constructor(
         flow2 = searchQuery,
         flow3 = filterSheetOptions,
         flow4 = page,
-        flow5 = prefs,
+        flow5 = combine(
+            prefs,
+            stateStore.hasLoadedSavedSort.filter { it },
+        ) { p, _ -> p },
         transform = { (rawSort, sort), searchQuery, filterSheetOptions, page, prefs ->
             val hasHentaiGenre = "Hentai" in filterSheetOptions.genres.included
             val allowHentai = prefs.allowHentai
@@ -464,6 +492,12 @@ class ExploreViewModel @Inject constructor(
             stateStore.isDescending.value = true
         }
         stateStore.page.value = 1
+        viewModelScope.launch {
+            preferencesRepository.setExploreSort(sort.name)
+            if (sort == Media.Sort.LATEST_EPISODES) {
+                preferencesRepository.setExploreSortDescending(true)
+            }
+        }
     }
 
     fun setIsDescending(isDescending: Boolean) {
@@ -472,6 +506,9 @@ class ExploreViewModel @Inject constructor(
         }
         stateStore.isDescending.value = isDescending
         stateStore.page.value = 1
+        viewModelScope.launch {
+            preferencesRepository.setExploreSortDescending(isDescending)
+        }
     }
 
     fun setSearchQuery(searchQuery: String?) {
@@ -619,7 +656,7 @@ class ExploreViewModel @Inject constructor(
 
     fun reset() {
         stateStore.searchQuery.value = null
-        stateStore.selectedSort.value = Media.Sort.POPULARITY
+        stateStore.selectedSort.value = Media.Sort.LATEST_EPISODES
         stateStore.isDescending.value = true
         stateStore.selectedSeason.value = null
         stateStore.selectedYear.value = null
@@ -630,6 +667,8 @@ class ExploreViewModel @Inject constructor(
         stateStore.page.value = 1
         viewModelScope.launch {
             preferencesRepository.setExplorePerPage(PreferencesRepository.DEFAULT_EXPLORE_PER_PAGE)
+            preferencesRepository.setExploreSort(PreferencesRepository.DEFAULT_EXPLORE_SORT)
+            preferencesRepository.setExploreSortDescending(true)
         }
     }
 

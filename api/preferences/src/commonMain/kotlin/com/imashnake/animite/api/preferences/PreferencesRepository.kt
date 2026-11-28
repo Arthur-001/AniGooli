@@ -209,6 +209,22 @@ class PreferencesRepository internal constructor(
         dataStore.setValue(explorePerPageKey, valid)
     }
 
+    private val exploreSortKey = stringPreferencesKey("explore_sort")
+    /** Saved sort criterion on the Explore screen (defaults to [DEFAULT_EXPLORE_SORT]). */
+    val exploreSort = dataStore.getValue(exploreSortKey, DEFAULT_EXPLORE_SORT)
+    /** Persists the Explore sort criterion. */
+    suspend fun setExploreSort(sort: String) {
+        dataStore.setValue(exploreSortKey, sort)
+    }
+
+    private val exploreSortDescendingKey = booleanPreferencesKey("explore_sort_descending")
+    /** Saved sort direction on the Explore screen (defaults to descending). */
+    val exploreSortDescending = dataStore.getValue(exploreSortDescendingKey, true)
+    /** Persists the Explore sort direction. */
+    suspend fun setExploreSortDescending(isDescending: Boolean) {
+        dataStore.setValue(exploreSortDescendingKey, isDescending)
+    }
+
     private val showUserDescriptionKey = booleanPreferencesKey("show_user_description")
     val showUserDescription = dataStore.getValue(showUserDescriptionKey, SHOW_USER_DESCRIPTION)
     suspend fun setShowUserDescription(showUserDescription: Boolean) {
@@ -513,5 +529,7 @@ class PreferencesRepository internal constructor(
         const val DEFAULT_EXPLORE_PER_PAGE = 25
         /** Supported results-per-page choices on the Explore tab. */
         val EXPLORE_PER_PAGE_OPTIONS = listOf(25, 50, 75, 100)
+        /** Default sort criterion on the Explore tab. */
+        const val DEFAULT_EXPLORE_SORT = "LATEST_EPISODES"
     }
 }

@@ -109,7 +109,7 @@ fun MediaMediumList(
             )
         }
         if (pageInfo?.currentPage != null && pageInfo.lastPage != null) {
-            item {
+            item(key = "paginator") {
                 Paginator(
                     page = page,
                     hasNextPage = pageInfo.hasNextPage,
