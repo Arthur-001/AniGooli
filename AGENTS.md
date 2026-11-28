@@ -9,3 +9,6 @@
 
 3. **Branding & Ownership:**
    AniGooli belongs to `Arthur-001` (`https://github.com/Arthur-001/AniGooli`, package `com.anigooli.app`). Do not introduce external Animite URLs, logos, or branding assets into the app UI or resources.
+
+4. **Mandatory GitHub Actions Verification Until Success:**
+   Whenever pushing commits or tags to GitHub, **always** continuously monitor the triggered GitHub Actions workflows (`gh run list` / `gh run watch -R Arthur-001/AniGooli`) until they finish. If any workflow fails, inspect the failed logs, fix the root cause, push again, and **always double-verify** until all triggered workflows (build, unit tests, and release) complete with `success`.
