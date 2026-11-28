@@ -28,13 +28,13 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
@@ -349,83 +349,103 @@ class ExploreViewModel @Inject constructor(
 
     var shouldDebounce = false
 
+    private val _isSearching = MutableStateFlow(false)
+
+    /** `true` while any Explore search API call (AniList, Jikan, or streaming providers) is active. */
+    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
     @OptIn(FlowPreview::class)
     val explorePage = combine(
         flow = filterStrategy,
         flow2 = refreshTrigger.onStart { emit(Unit) },
         transform = ::Pair,
-    ).debounce {
+    ).onEach { (strategy, _) ->
+        _isSearching.value = !strategy.search.isNullOrBlank()
+    }.debounce {
         if (shouldDebounce) {
-            500L
+            SEARCH_DEBOUNCE_MS
         } else {
             shouldDebounce = true
             0L
         }
     }.flatMapLatest { (filterStrategy, _) ->
         flow {
-            if (filterStrategy.isLatestEpisodes && filterStrategy.search.isNullOrBlank()) {
-                emit(Resource.loading())
-                val latest = mediaListRepository
-                    .fetchLatestEpisodesMediumList(useNetwork, filterStrategy)
-                    .asResource()
-                    .firstOrNull()
-                emit(latest)
-                return@flow
-            }
-
-            val query = filterStrategy.search?.trim()
-            val hasExtraFilters = filterStrategy.includedGenres != null ||
-                filterStrategy.excludedGenres != null ||
-                filterStrategy.season != null ||
-                filterStrategy.year != null ||
-                filterStrategy.includedFormats != null ||
-                filterStrategy.excludedFormats != null ||
-                filterStrategy.includedStatuses != null ||
-                filterStrategy.excludedStatuses != null
-
-            if (!query.isNullOrEmpty() &&
-                filterStrategy.mediaType == MediaType.ANIME &&
-                filterStrategy.page == 1
-            ) {
-                val allowHentaiInSearch = filterStrategy.isNsfwEnabled
-                if (!useNetwork && !hasExtraFilters) {
-                    val cached = providerSearchHelper.getCachedResults(query, allowHentai = allowHentaiInSearch)
-                    if (cached != null) {
-                        emit(Resource.success(Page(list = cached, info = null)))
-                        return@flow
-                    }
+            try {
+                if (filterStrategy.isLatestEpisodes && filterStrategy.search.isNullOrBlank()) {
+                    _isSearching.value = false
+                    emit(Resource.loading())
+                    val latest = mediaListRepository
+                        .fetchLatestEpisodesMediumList(useNetwork, filterStrategy)
+                        .asResource()
+                        .firstOrNull()
+                    emit(latest)
+                    return@flow
                 }
-                emit(Resource.loading())
-                val (anilistResource, extraResults) = coroutineScope {
-                    val anilistDeferred = async {
-                        mediaListRepository
-                            .fetchMediaMediumList(useNetwork, filterStrategy)
-                            .asResource()
-                            .firstOrNull()
+
+                val query = filterStrategy.search?.trim()
+                val hasExtraFilters = filterStrategy.includedGenres != null ||
+                    filterStrategy.excludedGenres != null ||
+                    filterStrategy.season != null ||
+                    filterStrategy.year != null ||
+                    filterStrategy.includedFormats != null ||
+                    filterStrategy.excludedFormats != null ||
+                    filterStrategy.includedStatuses != null ||
+                    filterStrategy.excludedStatuses != null ||
+                    filterStrategy.isAdult
+
+                if (!query.isNullOrEmpty() &&
+                    filterStrategy.mediaType == MediaType.ANIME &&
+                    filterStrategy.page == 1
+                ) {
+                    val allowHentaiInSearch = filterStrategy.isNsfwEnabled
+                    var hasEmittedResults = false
+                    providerSearchHelper.searchAnimeProgressive(
+                        query = query,
+                        allowHentai = allowHentaiInSearch,
+                        forceRefresh = useNetwork,
+                        cacheResult = !hasExtraFilters,
+                        fetchAnilist = {
+                            mediaListRepository
+                                .fetchMediaMediumList(useNetwork, filterStrategy)
+                                .asResource()
+                                .firstOrNull()
+                                ?.data
+                        },
+                    ).collect { progress ->
+                        _isSearching.value = progress.isSearching
+                        if (progress.results.isNotEmpty() || !progress.isSearching) {
+                            hasEmittedResults = true
+                            emit(
+                                Resource.success(
+                                    Page(list = progress.results, info = progress.pageInfo)
+                                )
+                            )
+                        } else if (!hasEmittedResults) {
+                            emit(Resource.loading())
+                        }
                     }
-                    val providerDeferred = async {
-                        providerSearchHelper.fetchProviderAndJikan(query)
+                } else {
+                    val isTextSearch = !query.isNullOrEmpty()
+                    _isSearching.value = isTextSearch
+                    emit(Resource.loading())
+                    val anilistResource = mediaListRepository
+                        .fetchMediaMediumList(useNetwork, filterStrategy)
+                        .asResource()
+                        .firstOrNull()
+                    val rankedResource = if (isTextSearch && anilistResource is Resource.Success) {
+                        val ranked = providerSearchHelper.rankByRelevance(
+                            query = query,
+                            results = anilistResource.data.list,
+                        )
+                        Resource.success(anilistResource.data.copy(list = ranked))
+                    } else {
+                        anilistResource
                     }
-                    anilistDeferred.await() to providerDeferred.await()
+                    _isSearching.value = false
+                    emit(rankedResource)
                 }
-                val baseList = anilistResource?.data?.list.orEmpty()
-                val merged = providerSearchHelper.mergeAndCachePrefetched(
-                    query = query,
-                    anilistResults = baseList,
-                    providerItems = extraResults.first,
-                    jikanItems = extraResults.second,
-                    cacheResult = !hasExtraFilters,
-                    allowHentai = allowHentaiInSearch,
-                )
-                val mergedPage = anilistResource?.data?.copy(list = merged) ?: Page(list = merged, info = null)
-                emit(Resource.success(mergedPage))
-            } else {
-                emit(Resource.loading())
-                val anilistResource = mediaListRepository
-                    .fetchMediaMediumList(useNetwork, filterStrategy)
-                    .asResource()
-                    .firstOrNull()
-                emit(anilistResource)
+            } finally {
+                _isSearching.value = false
             }
         }
     }
@@ -627,6 +647,7 @@ class ExploreViewModel @Inject constructor(
 
     companion object {
         private const val SEARCH_QUERY = "searchQuery"
+        private const val SEARCH_DEBOUNCE_MS = 350L
         private const val EARLIEST_YEAR = 1940
         private const val KEY_ROUTE_APPLIED = "explore_route_applied"
     }

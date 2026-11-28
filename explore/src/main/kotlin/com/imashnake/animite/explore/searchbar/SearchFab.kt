@@ -2,7 +2,13 @@ package com.imashnake.animite.explore.searchbar
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -45,12 +52,19 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.imashnake.animite.explore.R
 
+private val COLLAPSED_LOADING_RING_SIZE = 42.dp
+private val COLLAPSED_LOADING_STROKE = 2.5.dp
+private val EXPANDED_LOADING_SIZE = 18.dp
+private val EXPANDED_LOADING_STROKE = 2.dp
+
 /**
- * A Floating Action Button-esque collapsible search bar. When collapsed, it displays a search icon.
- * Expanding it reveals a text field with minimize, search submit, and clear buttons, preserving
- * entered text across minimize/expand cycles until explicitly cleared.
+ * A Floating Action Button-esque collapsible search bar. When collapsed, it displays a search icon
+ * (with an animated progress ring while [isSearching] is true). Expanding it reveals a text field
+ * with minimize, search submit, and clear buttons, preserving entered text across minimize/expand
+ * cycles until explicitly cleared.
  *
  * @param isExpanded Whether the search FAB is currently "expanded".
+ * @param isSearching Whether any search API call is currently active.
  * @param onExpand Called when the collapsed search icon is tapped.
  * @param query Current preserved draft search query string.
  * @param onQueryChange Called when the user edits the query text (without triggering search).
@@ -62,6 +76,7 @@ import com.imashnake.animite.explore.R
 @Composable
 fun SearchFab(
     isExpanded: Boolean,
+    isSearching: Boolean = false,
     onExpand: () -> Unit,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -79,6 +94,7 @@ fun SearchFab(
             if (targetExpanded) {
                 ExpandedSearchBarContent(
                     query = query,
+                    isSearching = isSearching,
                     collapse = onMinimize,
                     clearText = onClear,
                     searchText = onQueryChange,
@@ -87,7 +103,8 @@ fun SearchFab(
             } else {
                 CollapsedSearchBarContent(
                     expand = onExpand,
-                    modifier = Modifier.padding(dimensionResource(R.dimen.search_bar_icon_padding))
+                    isSearching = isSearching,
+                    modifier = Modifier.size(dimensionResource(R.dimen.search_bar_height)),
                 )
             }
         }
@@ -97,20 +114,36 @@ fun SearchFab(
 @Composable
 internal fun CollapsedSearchBarContent(
     expand: () -> Unit,
+    isSearching: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Icon(
-        imageVector = ImageVector.vectorResource(R.drawable.search),
-        contentDescription = stringResource(R.string.quick_search),
-        modifier = Modifier
-            .clickable(onClick = expand)
-            .then(modifier)
-    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.clickable(onClick = expand),
+    ) {
+        AnimatedVisibility(
+            visible = isSearching,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+        ) {
+            CircularProgressIndicator(
+                color = LocalContentColor.current,
+                strokeWidth = COLLAPSED_LOADING_STROKE,
+                modifier = Modifier.size(COLLAPSED_LOADING_RING_SIZE),
+            )
+        }
+        Icon(
+            imageVector = ImageVector.vectorResource(R.drawable.search),
+            contentDescription = stringResource(R.string.quick_search),
+            modifier = Modifier.padding(dimensionResource(R.dimen.search_bar_icon_padding)),
+        )
+    }
 }
 
 @Composable
 internal fun ExpandedSearchBarContent(
     query: String,
+    isSearching: Boolean = false,
     collapse: () -> Unit,
     clearText: () -> Unit,
     searchText: (String) -> Unit,
@@ -182,10 +215,23 @@ internal fun ExpandedSearchBarContent(
                     },
                     modifier = Modifier.size(dimensionResource(R.dimen.search_icon_size))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search"
-                    )
+                    AnimatedContent(
+                        targetState = isSearching,
+                        label = "fab_search_indicator",
+                    ) { searching ->
+                        if (searching) {
+                            CircularProgressIndicator(
+                                color = LocalContentColor.current,
+                                strokeWidth = EXPANDED_LOADING_STROKE,
+                                modifier = Modifier.size(EXPANDED_LOADING_SIZE),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search"
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = {
@@ -214,6 +260,9 @@ internal fun ExpandedSearchBarContent(
     }
 }
 
+/**
+ * Returns transparent [TextFieldColors] styled for the collapsible search input bar.
+ */
 @Composable
 fun searchTextFieldColors(
     contentColor: Color = LocalContentColor.current

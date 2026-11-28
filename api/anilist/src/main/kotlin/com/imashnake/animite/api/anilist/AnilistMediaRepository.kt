@@ -294,8 +294,8 @@ class AnilistMediaRepository(
         useNetwork: Boolean,
         filterStrategy: FilterStrategy
     ): Flow<Result<Page<Media.Medium>>> = with(filterStrategy) {
-        val effectiveSort = if (!search.isNullOrBlank()) {
-            listOf(MediaSort.SEARCH_MATCH) + sort.filterNot { it == MediaSort.SEARCH_MATCH }
+        val effectiveSort = if (!search.isNullOrBlank() && isLatestEpisodes) {
+            listOf(MediaSort.POPULARITY_DESC)
         } else {
             sort
         }

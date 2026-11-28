@@ -1,12 +1,14 @@
 package com.anigooli.streaming
 
 import com.imashnake.animite.api.preferences.PreferencesRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -14,6 +16,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val MAX_HLS_PLAYLIST_FETCHES = 4
+private const val PROVIDER_SEARCH_TIMEOUT_MS = 2_500L
 
 /**
  * High-level repository exposing anime matching, episode listing, stream extraction,
@@ -36,41 +39,69 @@ class StreamingRepository @Inject constructor(
     /** Returns current status metadata for the active streaming script. */
     suspend fun getExtractorStatus(): ExtractorStatus = scriptManager.getStatus()
 
-    /** Searches the streaming provider directly by [query] (including adult/ecchi entries). */
-    suspend fun searchProvider(query: String): Result<List<ProviderAnime>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val trimmed = query.trim()
-                if (trimmed.isEmpty()) return@runCatching emptyList()
-                coroutineScope {
-                    val miruroDeferred = async {
-                        runCatching {
-                            val req = runtime.buildSearchRequest(trimmed)
-                            val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
-                            runtime.parseSearchResponse(resp.body)
-                        }.getOrDefault(emptyList())
+    /**
+     * Searches the streaming providers directly by [query], optionally skipping adult-only
+     * scrapers when [includeAdult] is `false`.
+     */
+    suspend fun searchProvider(
+        query: String,
+        includeAdult: Boolean = true,
+    ): Result<List<ProviderAnime>> = withContext(Dispatchers.IO) {
+        try {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
+            val items = coroutineScope {
+                val miruroDeferred = async {
+                    safeProviderSearch {
+                        val req = runtime.buildSearchRequest(trimmed)
+                        val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
+                        runtime.parseSearchResponse(resp.body)
                     }
-                    val hianimeDeferred = async {
-                        runCatching { searchHianime(trimmed) }.getOrDefault(emptyList())
-                    }
-                    val hentaiStreamDeferred = async {
-                        runCatching { searchHentaiStream(trimmed) }.getOrDefault(emptyList())
-                    }
-                    val hentaimamaDeferred = async {
-                        runCatching { searchHentaimama(trimmed) }.getOrDefault(emptyList())
-                    }
-                    val hanime1Deferred = async {
-                        runCatching { searchHanime1(trimmed) }.getOrDefault(emptyList())
-                    }
-                    (miruroDeferred.await() +
-                        hianimeDeferred.await() +
-                        hentaiStreamDeferred.await() +
-                        hentaimamaDeferred.await() +
-                        hanime1Deferred.await())
-                        .distinctBy { it.providerId }
                 }
+                val hianimeDeferred = async {
+                    safeProviderSearch { searchHianime(trimmed) }
+                }
+                val hentaiStreamDeferred = if (includeAdult) {
+                    async { safeProviderSearch { searchHentaiStream(trimmed) } }
+                } else {
+                    null
+                }
+                val hentaimamaDeferred = if (includeAdult) {
+                    async { safeProviderSearch { searchHentaimama(trimmed) } }
+                } else {
+                    null
+                }
+                val hanime1Deferred = if (includeAdult) {
+                    async { safeProviderSearch { searchHanime1(trimmed) } }
+                } else {
+                    null
+                }
+                val combined = miruroDeferred.await() +
+                    hianimeDeferred.await() +
+                    hentaiStreamDeferred?.await().orEmpty() +
+                    hentaimamaDeferred?.await().orEmpty() +
+                    hanime1Deferred?.await().orEmpty()
+                combined.distinctBy { it.providerId }
             }
+            Result.success(items)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (@Suppress("TooGenericExceptionCaught") t: Throwable) {
+            Result.failure(t)
         }
+    }
+
+    private suspend inline fun safeProviderSearch(
+        crossinline block: suspend () -> List<ProviderAnime>,
+    ): List<ProviderAnime> = withTimeoutOrNull(PROVIDER_SEARCH_TIMEOUT_MS) {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+            emptyList()
+        }
+    }.orEmpty()
 
     /**
      * Resolves both uncensored and censored provider entries for an anime when available,

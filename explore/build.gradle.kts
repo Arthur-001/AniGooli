@@ -65,6 +65,7 @@ dependencies {
     ksp(libs.hilt.android.compiler)
 
     testImplementation(libs.test.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.espressoCore)

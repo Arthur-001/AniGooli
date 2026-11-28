@@ -811,6 +811,8 @@ data class Media(
         val format: Format?,
         /** @see episodes */
         val episodes: Int?,
+        /** All known title variants (English, Romaji, Native, preferred) for search matching. */
+        val searchTitles: ImmutableList<String> = persistentListOf(),
     ) {
         internal constructor(
             query: MediaMedium,
@@ -833,7 +835,17 @@ data class Media(
                 .map { it!!.name }
                 .toImmutableList(),
             format = query.format?.sanitize(),
-            episodes = query.episodes
+            episodes = query.episodes,
+            searchTitles = listOfNotNull(
+                query.title?.english,
+                query.title?.romaji,
+                query.title?.native,
+                query.title?.userPreferred,
+            )
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toImmutableList(),
         )
     }
 

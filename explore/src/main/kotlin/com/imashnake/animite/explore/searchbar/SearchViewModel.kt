@@ -5,17 +5,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.imashnake.animite.api.anilist.AnilistSearchRepository
 import com.imashnake.animite.api.anilist.sanitize.media.Media
+import com.imashnake.animite.api.anilist.sanitize.media.Page
 import com.imashnake.animite.api.anilist.sanitize.settings.Prefs
 import com.imashnake.animite.api.anilist.type.MediaType
 import com.imashnake.animite.api.preferences.PreferencesRepository
-import com.imashnake.animite.core.resource.Resource
 import com.imashnake.animite.core.ui.Constants
 import com.imashnake.animite.core.ui.component.MediaCardSize
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +31,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 private const val ANILIST_SEARCH_TIMEOUT_MS = 5_000L
+private const val STATE_STOP_TIMEOUT_MS = 1_000L
 
+/**
+ * ViewModel powering the floating search bar ([SearchFrontDrop] / [SearchFab]),
+ * streaming progressive results and active loading state across AniList, Jikan, and providers.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -57,8 +62,9 @@ class SearchViewModel @Inject constructor(
         preferencesRepository.mediaCardSize,
     ) { pageOverride, globalDefault ->
         MediaCardSize.safeValueOf(pageOverride ?: globalDefault)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(1000), MediaCardSize.COMPACT)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STATE_STOP_TIMEOUT_MS), MediaCardSize.COMPACT)
 
+    /** Active user preferences relevant to search queries and adult filtering. */
     val prefs = combine(
         flow = preferencesRepository.isNsfwEnabled.filterNotNull(),
         flow2 = preferencesRepository.language.filterNotNull(),
@@ -69,68 +75,94 @@ class SearchViewModel @Inject constructor(
         }
     )
 
-    val searchList = combine(
+    /** Progressive search results and active multi-API loading indicator state. */
+    val searchState: StateFlow<SearchProgress> = combine(
         mediaType.filterNotNull(),
         submittedQueryFlow,
         prefs,
         searchTrigger.onStart { emit(Unit) },
     ) { type, submitted, userPrefs, _ ->
         Triple(type, submitted, userPrefs)
-    }.flatMapLatest { (mediaType, query, prefs) ->
+    }.flatMapLatest { (mediaType, query, userPrefs) ->
         val trimmed = query?.trim().orEmpty()
-        if (trimmed.isEmpty()) {
-            flowOf(Resource.success(persistentListOf()))
-        } else {
-            flow {
-                val allowHentai = prefs.allowHentai
-                val cached = providerSearchHelper.getCachedResults(trimmed, allowHentai = allowHentai)
-                if (cached != null) {
-                    // Instant response from cache, then refresh in background for new releases/episodes
-                    emit(Resource.success(cached))
-                } else {
-                    emit(Resource.loading())
-                }
-
-                val anilistList = coroutineScope {
-                    val anilistDeferred = async {
-                        withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) {
-                            runCatching {
-                                searchRepository.fetchSearch(
-                                    type = mediaType,
-                                    search = trimmed,
-                                    isNsfwEnabled = allowHentai,
-                                    language = prefs.language,
-                                    perPage = prefs.listSize,
-                                ).firstOrNull()?.getOrNull()
-                            }.getOrNull()
-                        }.orEmpty()
-                    }
-                    anilistDeferred.await()
-                }
-
-                val rankedAnilist = providerSearchHelper.rankByRelevance(trimmed, anilistList)
-                if (cached == null && rankedAnilist.isNotEmpty()) {
-                    emit(Resource.success(rankedAnilist))
-                }
-
-                if (mediaType == MediaType.ANIME) {
-                    val combined = providerSearchHelper.mergeProviderResults(
-                        query = trimmed,
-                        anilistResults = anilistList,
-                        allowHentai = allowHentai,
-                    )
-                    emit(Resource.success(combined))
-                } else {
-                    providerSearchHelper.putCachedResults(trimmed, rankedAnilist, allowHentai = allowHentai)
-                    emit(Resource.success(rankedAnilist))
-                }
+        when {
+            trimmed.isEmpty() -> {
+                flowOf(SearchProgress(results = persistentListOf(), isSearching = false))
+            }
+            mediaType == MediaType.ANIME -> {
+                providerSearchHelper.searchAnimeProgressive(
+                    query = trimmed,
+                    allowHentai = userPrefs.allowHentai,
+                    forceRefresh = false,
+                    cacheResult = true,
+                    fetchAnilist = {
+                        val list = searchRepository.fetchSearch(
+                            type = mediaType,
+                            search = trimmed,
+                            isNsfwEnabled = userPrefs.allowHentai,
+                            language = userPrefs.language,
+                            perPage = userPrefs.listSize,
+                        ).firstOrNull()?.getOrNull()
+                        list?.let { Page(list = it, info = null) }
+                    },
+                )
+            }
+            else -> {
+                searchNonAnimeProgressive(
+                    mediaType = mediaType,
+                    query = trimmed,
+                    userPrefs = userPrefs,
+                )
             }
         }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(1000),
-        initialValue = Resource.success(persistentListOf()),
+        started = SharingStarted.WhileSubscribed(STATE_STOP_TIMEOUT_MS),
+        initialValue = SearchProgress(results = persistentListOf(), isSearching = false),
     )
+
+    private fun searchNonAnimeProgressive(
+        mediaType: MediaType,
+        query: String,
+        userPrefs: Prefs,
+    ): Flow<SearchProgress> = flow {
+        val allowHentai = userPrefs.allowHentai
+        val cacheKey = "${mediaType.name}:$query"
+        val cached = providerSearchHelper.getCachedResults(cacheKey, allowHentai = allowHentai)
+        if (cached != null) {
+            emit(SearchProgress(results = cached, isSearching = false))
+            return@flow
+        }
+        emit(SearchProgress(results = persistentListOf(), isSearching = true))
+        var hasError = false
+        val anilistList = withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) {
+            try {
+                searchRepository.fetchSearch(
+                    type = mediaType,
+                    search = query,
+                    isNsfwEnabled = allowHentai,
+                    language = userPrefs.language,
+                    perPage = userPrefs.listSize,
+                ).firstOrNull()?.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+                hasError = true
+                null
+            }
+        }
+        val ranked = providerSearchHelper.rankByRelevance(query, anilistList.orEmpty())
+        if (ranked.isNotEmpty()) {
+            providerSearchHelper.putCachedResults(cacheKey, ranked, allowHentai = allowHentai)
+        }
+        emit(
+            SearchProgress(
+                results = ranked,
+                isSearching = false,
+                hasError = anilistList == null || hasError,
+            )
+        )
+    }
 
     /** Returns fallback metadata for [mediaId] when resolved via ani-cli or Jikan. */
     fun getFallbackMeta(mediaId: Int): SearchFallbackMeta? = providerSearchHelper.getFallbackMeta(mediaId)
@@ -163,8 +195,12 @@ class SearchViewModel @Inject constructor(
         savedStateHandle[SUBMITTED_QUERY] = null
     }
 
+    /** SavedStateHandle keys for preserved search queries. */
     companion object {
+        /** Key for preserved unsent text in the search field. */
         const val DRAFT_QUERY = "draft_query"
+
+        /** Key for the last submitted search query. */
         const val SUBMITTED_QUERY = "submitted_query"
     }
 }

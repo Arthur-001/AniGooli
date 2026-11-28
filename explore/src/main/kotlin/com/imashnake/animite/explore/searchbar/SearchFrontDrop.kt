@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.plus
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,12 +46,10 @@ import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.imashnake.animite.api.anilist.type.MediaType
-import com.imashnake.animite.core.resource.Resource
 import com.imashnake.animite.core.ui.LocalPaddings
 import com.imashnake.animite.core.ui.ext.copy
 import com.imashnake.animite.explore.MediaMediumList
 import com.imashnake.animite.explore.R
-import kotlinx.collections.immutable.persistentListOf
 import com.imashnake.animite.navigation.R as navigationR
 
 /**
@@ -83,7 +80,7 @@ fun SearchFrontDrop(
     LaunchedEffect(searchMediaType) {
         viewModel.setMediaType(searchMediaType)
     }
-    val searchList by viewModel.searchList.collectAsState()
+    val searchState by viewModel.searchState.collectAsState()
     val draftQuery by viewModel.draftQuery.collectAsState()
     val submittedQuery by viewModel.submittedQuery.collectAsState()
     val cardSize by viewModel.cardSize.collectAsState()
@@ -115,8 +112,8 @@ fun SearchFrontDrop(
                     onClick = {},
                 )
         ) {
-            val results = searchList.data ?: persistentListOf()
-            val isLoading = searchList is Resource.Loading
+            val results = searchState.results
+            val isLoading = searchState.isSearching
 
             if (results.isNotEmpty()) {
                 MediaMediumList(
@@ -154,13 +151,12 @@ fun SearchFrontDrop(
                 )
             }
 
-            if (isLoading) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = insetPaddingValues.calculateTopPadding()),
-                )
-            }
+            SearchLoadingBar(
+                isSearching = isLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = insetPaddingValues.calculateTopPadding()),
+            )
         }
     }
 
@@ -178,6 +174,7 @@ fun SearchFrontDrop(
     ) {
         SearchFab(
             isExpanded = isExpanded,
+            isSearching = searchState.isSearching,
             onExpand = {
                 isOverlayOpen = true
                 isExpanded = true

@@ -34,7 +34,7 @@ class AnilistSearchRepository(
                     type = Optional.presentIfNotNull(type),
                     perPage = Optional.presentIfNotNull(perPage),
                     search = Optional.presentIfNotNull(search),
-                    sort = Optional.present(listOf(MediaSort.SEARCH_MATCH, MediaSort.POPULARITY_DESC)),
+                    sort = Optional.present(listOf(MediaSort.POPULARITY_DESC)),
                     isAdult = Optional.presentIfNotNull(if (isNsfwEnabled) null else false)
                 )
             )
@@ -42,9 +42,11 @@ class AnilistSearchRepository(
             .toFlow()
             .filter { it.exception == null }
             .asResult {
-                it.page!!.media.orEmpty().filterNotNull().map { query ->
-                    Media.Medium(query.mediaMedium, language)
-                }.toImmutableList()
+                it.page!!.media.orEmpty()
+                    .filterNotNull()
+                    .map { query -> Media.Medium(query.mediaMedium, language) }
+                    .distinctBy { item -> item.id }
+                    .toImmutableList()
             }
     }
 }

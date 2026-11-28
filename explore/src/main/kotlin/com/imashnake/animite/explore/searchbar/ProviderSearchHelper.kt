@@ -1,28 +1,55 @@
 package com.imashnake.animite.explore.searchbar
 
+import com.anigooli.streaming.Hanime1Parser
+import com.anigooli.streaming.HentaiStreamParser
+import com.anigooli.streaming.HentaimamaParser
 import com.anigooli.streaming.JikanAnimeInfo
 import com.anigooli.streaming.JikanMetadataClient
 import com.anigooli.streaming.ProviderAnime
 import com.anigooli.streaming.StreamingRepository
+import com.imashnake.animite.api.anilist.sanitize.media.Info
 import com.imashnake.animite.api.anilist.sanitize.media.Media
+import com.imashnake.animite.api.anilist.sanitize.media.Page
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.absoluteValue
 
-private const val FALLBACK_SEARCH_TIMEOUT_MS = 3_000L
+private const val ANILIST_SEARCH_TIMEOUT_MS = 5_000L
+private const val FALLBACK_SEARCH_TIMEOUT_MS = 3_500L
+private const val JIKAN_SEARCH_LIMIT = 10
+private const val JIKAN_GENRE_PREVIEW_LIMIT = 3
 private const val MAX_CACHE_ENTRIES = 50
-private const val SCORE_EXACT_MATCH = 10_000
-private const val SCORE_VARIANT_EXACT = 9_000
-private const val SCORE_PREFIX_MATCH = 6_000
-private const val SCORE_WORD_MATCH = 4_000
-private const val SCORE_SUBSTRING_MATCH = 2_000
+private const val MAX_FALLBACK_ENTRIES = 500
+private const val SEARCH_CACHE_TTL_MS = 120_000L
+private const val CACHE_LOAD_FACTOR = 0.75f
+private const val TOTAL_PARALLEL_SOURCES = 3
+
+private const val TIER_EXACT_MATCH = 6
+private const val TIER_VARIANT_EXACT = 5
+private const val TIER_PREFIX_WORD = 4
+private const val TIER_WORD_MATCH = 3
+private const val TIER_PREFIX_CHAR = 2
+private const val TIER_SUBSTRING_MATCH = 1
+private const val TIER_OTHER = 0
+
+private val PUNCTUATION_REGEX = Regex("""[-:_/;,.!?'"()\[\]{}]+""")
+private val WHITESPACE_REGEX = Regex("""\s+""")
+private val VARIANT_TAG_REGEX = Regex(
+    pattern = """\((?:uncensored|censored|tv\s*ver\.?|tv\s*version|dub|sub)\)""",
+    option = RegexOption.IGNORE_CASE,
+)
 
 /** Resolved metadata for a search result sourced from `ani-cli` or Jikan fallback. */
 data class SearchFallbackMeta(
@@ -35,67 +62,235 @@ data class SearchFallbackMeta(
 )
 
 /**
- * Merges AniList, `ani-cli` (`StreamingRepository`), and Jikan (`sfw=false`) search results,
- * ranks exact and prefix matches first, and caches results per normalized query.
+ * Incremental search emission carrying merged [results], whether any API call
+ * [isSearching], optional AniList [pageInfo], and error state [hasError].
+ */
+data class SearchProgress(
+    /** Deduplicated and relevance-ranked search results available so far. */
+    val results: ImmutableList<Media.Medium>,
+    /** `true` while any parallel search API call is still running. */
+    val isSearching: Boolean,
+    /** Optional AniList pagination metadata for Explore search page 1. */
+    val pageInfo: Info? = null,
+    /** `true` if primary search failed and no results could be retrieved. */
+    val hasError: Boolean = false,
+)
+
+private data class CachedSearchEntry(
+    val results: ImmutableList<Media.Medium>,
+    val cachedAtMs: Long,
+)
+
+private data class MergeState(
+    val seenIds: HashSet<Int>,
+    val seenNormalizedTitles: HashSet<String>,
+    val seenMalIds: HashSet<Int>,
+    val merged: ArrayList<Media.Medium>,
+)
+
+/**
+ * Merges AniList, `ani-cli` ([StreamingRepository]), and Jikan (`sfw=false`) search results
+ * progressively in parallel, deduplicates across languages/variants, ranks by tiered relevance
+ * while preserving AniList popularity order, and caches results with TTL.
  */
 @Singleton
-class ProviderSearchHelper @Inject constructor(
-    private val streamingRepository: StreamingRepository,
-    private val jikanMetadataClient: JikanMetadataClient,
+@Suppress("TooManyFunctions")
+class ProviderSearchHelper internal constructor(
+    private val providerFetcher: suspend (String, Boolean) -> List<ProviderAnime>,
+    private val jikanFetcher: suspend (String) -> List<JikanAnimeInfo>,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val fallbackLookup = ConcurrentHashMap<Int, SearchFallbackMeta>()
-    private val searchCache = object : LinkedHashMap<String, ImmutableList<Media.Medium>>(
-        MAX_CACHE_ENTRIES,
-        0.75f,
+    @Inject
+    constructor(
+        streamingRepository: StreamingRepository,
+        jikanMetadataClient: JikanMetadataClient,
+    ) : this(
+        providerFetcher = { query, includeAdult ->
+            streamingRepository.searchProvider(query, includeAdult = includeAdult)
+                .getOrDefault(emptyList())
+        },
+        jikanFetcher = { query ->
+            jikanMetadataClient.searchAnime(query, limit = JIKAN_SEARCH_LIMIT)
+        },
+    )
+
+    private val fallbackLookup = object : LinkedHashMap<Int, SearchFallbackMeta>(
+        MAX_FALLBACK_ENTRIES,
+        CACHE_LOAD_FACTOR,
         true,
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, ImmutableList<Media.Medium>>?,
+            eldest: MutableMap.MutableEntry<Int, SearchFallbackMeta>?,
+        ): Boolean = size > MAX_FALLBACK_ENTRIES
+    }
+
+    private val searchCache = object : LinkedHashMap<String, CachedSearchEntry>(
+        MAX_CACHE_ENTRIES,
+        CACHE_LOAD_FACTOR,
+        true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, CachedSearchEntry>?,
         ): Boolean = size > MAX_CACHE_ENTRIES
     }
 
-    /** Returns cached search results for [query] and [allowHentai] mode if present, or null on cache miss. */
+    /**
+     * Returns cached search results for [query] and [allowHentai] mode if present and not expired,
+     * or `null` on cache miss or expiration.
+     */
     fun getCachedResults(query: String, allowHentai: Boolean = true): ImmutableList<Media.Medium>? {
-        val key = cacheKey(query, allowHentai) ?: return null
-        return synchronized(searchCache) { searchCache[key] }
+        val entry = getCachedEntry(query, allowHentai) ?: return null
+        val isExpired = clockMs() - entry.cachedAtMs >= SEARCH_CACHE_TTL_MS
+        return if (isExpired) null else entry.results
     }
 
-    /** Stores [results] in the in-memory LRU search cache for [query] and [allowHentai] mode. */
+    /** Stores [results] in the in-memory TTL-backed LRU cache for [query] and [allowHentai] mode. */
     fun putCachedResults(query: String, results: ImmutableList<Media.Medium>, allowHentai: Boolean = true) {
         val key = cacheKey(query, allowHentai) ?: return
+        val entry = CachedSearchEntry(results = results, cachedAtMs = clockMs())
         synchronized(searchCache) {
-            searchCache[key] = results
+            searchCache[key] = entry
         }
     }
 
     /** Returns cached [SearchFallbackMeta] for a synthetic or matched media ID if available. */
-    fun getFallbackMeta(mediaId: Int): SearchFallbackMeta? = fallbackLookup[mediaId]
+    fun getFallbackMeta(mediaId: Int): SearchFallbackMeta? = synchronized(fallbackLookup) {
+        fallbackLookup[mediaId]
+    }
+
+    /**
+     * Runs AniList, streaming providers, and Jikan in parallel and emits [SearchProgress]
+     * incrementally as each source completes while keeping `isSearching = true` until all
+     * sources finish or time out.
+     */
+    @Suppress("LongMethod")
+    fun searchAnimeProgressive(
+        query: String,
+        allowHentai: Boolean,
+        forceRefresh: Boolean = false,
+        cacheResult: Boolean = true,
+        fetchAnilist: suspend () -> Page<Media.Medium>?,
+    ): Flow<SearchProgress> = channelFlow {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            send(SearchProgress(results = persistentListOf(), isSearching = false))
+            return@channelFlow
+        }
+
+        val cachedEntry = if (cacheResult) getCachedEntry(trimmed, allowHentai) else null
+        val isCacheFresh = cachedEntry != null && (clockMs() - cachedEntry.cachedAtMs) < SEARCH_CACHE_TTL_MS
+        if (!forceRefresh && isCacheFresh && cachedEntry != null) {
+            send(SearchProgress(results = cachedEntry.results, isSearching = false))
+            return@channelFlow
+        }
+
+        val initialResults = cachedEntry?.results ?: persistentListOf()
+        send(SearchProgress(results = initialResults, isSearching = true))
+
+        val stateLock = Mutex()
+        var anilistPage: Page<Media.Medium>? = null
+        var anilistFailed = false
+        var providerItems: List<ProviderAnime> = emptyList()
+        var jikanItems: List<JikanAnimeInfo> = emptyList()
+        var pendingSources = TOTAL_PARALLEL_SOURCES
+        var lastEmittedIds: List<Int>? = initialResults.map { it.id }.takeIf { it.isNotEmpty() }
+
+        suspend fun publishUpdate(
+            newAnilistPage: Page<Media.Medium>? = null,
+            hasAnilist: Boolean = false,
+            anilistError: Boolean = false,
+            newProviders: List<ProviderAnime>? = null,
+            newJikan: List<JikanAnimeInfo>? = null,
+        ) {
+            stateLock.withLock {
+                if (hasAnilist) {
+                    anilistPage = newAnilistPage
+                    anilistFailed = anilistError
+                }
+                if (newProviders != null) providerItems = newProviders
+                if (newJikan != null) jikanItems = newJikan
+                pendingSources -= 1
+
+                val ranked = buildMergedAndRanked(
+                    query = trimmed,
+                    anilistResults = anilistPage?.list.orEmpty(),
+                    providerItems = providerItems,
+                    jikanItems = jikanItems,
+                    allowHentai = allowHentai,
+                )
+                val stillSearching = pendingSources > 0
+                val currentIds = ranked.map { it.id }
+                val shouldEmit = currentIds != lastEmittedIds || !stillSearching
+                if (!stillSearching && cacheResult && ranked.isNotEmpty()) {
+                    putCachedResults(trimmed, ranked, allowHentai = allowHentai)
+                }
+                if (shouldEmit) {
+                    lastEmittedIds = currentIds
+                    send(
+                        SearchProgress(
+                            results = ranked,
+                            isSearching = stillSearching,
+                            pageInfo = anilistPage?.info,
+                            hasError = !stillSearching && ranked.isEmpty() && anilistFailed,
+                        )
+                    )
+                }
+            }
+        }
+
+        launch {
+            var fetched: Page<Media.Medium>? = null
+            var failed = false
+            try {
+                fetched = withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) { fetchAnilist() }
+                if (fetched == null) failed = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+                failed = true
+            }
+            publishUpdate(newAnilistPage = fetched, hasAnilist = true, anilistError = failed)
+        }
+
+        launch {
+            val providers = safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) {
+                providerFetcher(trimmed, allowHentai)
+            }
+            publishUpdate(newProviders = providers)
+        }
+
+        launch {
+            val jikan = safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) {
+                jikanFetcher(trimmed)
+            }
+            publishUpdate(newJikan = jikan)
+        }
+    }
 
     /**
      * Fetches `ani-cli` and Jikan (`sfw=false`) results for [query] in parallel with bounded timeouts,
-     * without waiting for AniList first.
+     * optionally skipping adult-only scrapers when [includeAdult] is `false`.
      */
-    suspend fun fetchProviderAndJikan(query: String): Pair<List<ProviderAnime>, List<JikanAnimeInfo>> =
-        coroutineScope {
-            val trimmed = query.trim()
-            if (trimmed.isEmpty()) return@coroutineScope emptyList<ProviderAnime>() to emptyList()
-            val providerDeferred = async {
-                withTimeoutOrNull(FALLBACK_SEARCH_TIMEOUT_MS) {
-                    streamingRepository.searchProvider(trimmed).getOrDefault(emptyList())
-                }.orEmpty()
-            }
-            val jikanDeferred = async {
-                withTimeoutOrNull(FALLBACK_SEARCH_TIMEOUT_MS) {
-                    jikanMetadataClient.searchAnime(trimmed, limit = 10)
-                }.orEmpty()
-            }
-            providerDeferred.await() to jikanDeferred.await()
+    suspend fun fetchProviderAndJikan(
+        query: String,
+        includeAdult: Boolean = true,
+    ): Pair<List<ProviderAnime>, List<JikanAnimeInfo>> = coroutineScope {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@coroutineScope emptyList<ProviderAnime>() to emptyList()
+        val providerDeferred = async {
+            safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) { providerFetcher(trimmed, includeAdult) }
         }
+        val jikanDeferred = async {
+            safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) { jikanFetcher(trimmed) }
+        }
+        providerDeferred.await() to jikanDeferred.await()
+    }
 
     /**
      * Merges pre-fetched [providerItems] and [jikanItems] with [anilistResults],
-     * ranks exact/closest matches to the top, and caches the result for [query].
+     * ranks matches by relevance while preserving popularity order, and caches the result for [query].
      */
+    @Suppress("LongParameterList")
     fun mergeAndCachePrefetched(
         query: String,
         anilistResults: List<Media.Medium>,
@@ -105,7 +300,9 @@ class ProviderSearchHelper @Inject constructor(
         allowHentai: Boolean = true,
     ): ImmutableList<Media.Medium> {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return anilistResults.toImmutableList()
+        if (trimmed.isEmpty()) {
+            return anilistResults.distinctBy { it.id }.toImmutableList()
+        }
         val ranked = buildMergedAndRanked(
             query = trimmed,
             anilistResults = anilistResults,
@@ -121,7 +318,7 @@ class ProviderSearchHelper @Inject constructor(
 
     /**
      * Fetches `ani-cli` and Jikan (`sfw=false`) results for [query] in parallel with bounded timeouts,
-     * merges them with [anilistResults], and sorts exact/closest matches to the top.
+     * merges them with [anilistResults], and sorts matches by relevance and popularity.
      */
     suspend fun mergeProviderResults(
         query: String,
@@ -129,8 +326,10 @@ class ProviderSearchHelper @Inject constructor(
         allowHentai: Boolean = true,
     ): ImmutableList<Media.Medium> {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return anilistResults.toImmutableList()
-        val (providerItems, jikanItems) = fetchProviderAndJikan(trimmed)
+        if (trimmed.isEmpty()) {
+            return anilistResults.distinctBy { it.id }.toImmutableList()
+        }
+        val (providerItems, jikanItems) = fetchProviderAndJikan(trimmed, includeAdult = allowHentai)
         return mergeAndCachePrefetched(
             query = trimmed,
             anilistResults = anilistResults,
@@ -140,21 +339,35 @@ class ProviderSearchHelper @Inject constructor(
         )
     }
 
-    /** Ranks [results] so exact title matches appear first and loose matches appear at the bottom. */
+    /**
+     * Ranks [results] by tiered match quality against [query] while preserving
+     * canonical AniList entries and original popularity order within each tier.
+     */
     fun rankByRelevance(
         query: String,
         results: List<Media.Medium>,
     ): ImmutableList<Media.Medium> {
+        val deduplicated = results.distinctBy { it.id }
         val normalizedQuery = normalizeTitle(query)
-        if (normalizedQuery.isEmpty() || results.size <= 1) return results.toImmutableList()
-        return results.withIndex()
+        if (normalizedQuery.isEmpty() || deduplicated.size <= 1) {
+            return deduplicated.toImmutableList()
+        }
+        val wordRegex = Regex("""\b${Regex.escape(normalizedQuery)}\b""")
+        return deduplicated.withIndex()
             .sortedWith(
-                compareByDescending<IndexedValue<Media.Medium>> { (idx, item) ->
-                    computeRelevanceScore(item.title, normalizedQuery)
-                }.thenBy { it.index },
+                compareByDescending<IndexedValue<Media.Medium>> { (_, item) ->
+                    computeMediaRelevanceTier(item, normalizedQuery, wordRegex)
+                }
+                    .thenByDescending { (_, item) -> item.id > 0 }
+                    .thenBy { it.index },
             )
             .map { it.value }
             .toImmutableList()
+    }
+
+    private fun getCachedEntry(query: String, allowHentai: Boolean): CachedSearchEntry? {
+        val key = cacheKey(query, allowHentai) ?: return null
+        return synchronized(searchCache) { searchCache[key] }
     }
 
     private fun buildMergedAndRanked(
@@ -162,136 +375,240 @@ class ProviderSearchHelper @Inject constructor(
         anilistResults: List<Media.Medium>,
         providerItems: List<ProviderAnime>,
         jikanItems: List<JikanAnimeInfo>,
-        allowHentai: Boolean = true,
+        allowHentai: Boolean,
     ): ImmutableList<Media.Medium> {
-        val jikanByMalId = jikanItems.associateBy { it.malId }
-        val seenIds = anilistResults.map { it.id }.toHashSet()
-        val seenNormalizedTitles = anilistResults
-            .mapNotNull { it.title?.let(::normalizeTitle)?.takeIf { t -> t.isNotEmpty() } }
-            .toHashSet()
-        val seenMalIds = HashSet<Int>()
-
-        val merged = ArrayList<Media.Medium>(anilistResults.size + providerItems.size + jikanItems.size)
-        merged.addAll(anilistResults)
-
+        val uniqueAnilist = anilistResults.distinctBy { it.id }
+        val seenIds = uniqueAnilist.mapTo(HashSet(uniqueAnilist.size)) { it.id }
+        val seenNormalizedTitles = HashSet<String>()
+        uniqueAnilist.forEach { item ->
+            val primaryNorm = item.title?.let(::normalizeForDedup)
+            if (!primaryNorm.isNullOrEmpty()) {
+                seenNormalizedTitles.add(primaryNorm)
+            }
+            item.searchTitles.forEach { alt ->
+                val norm = normalizeForDedup(alt)
+                if (norm.isNotEmpty()) seenNormalizedTitles.add(norm)
+            }
+        }
+        val state = MergeState(
+            seenIds = seenIds,
+            seenNormalizedTitles = seenNormalizedTitles,
+            seenMalIds = HashSet(),
+            merged = ArrayList<Media.Medium>(uniqueAnilist.size + providerItems.size + jikanItems.size).apply {
+                addAll(uniqueAnilist)
+            },
+        )
         val queryTokens = normalizeTitle(query)
             .split(" ")
             .filter { it.isNotEmpty() }
 
-        for (provider in providerItems) {
-            val anilistId = provider.anilistId?.takeIf { it > 0 }
-            if (anilistId != null && anilistId in seenIds) continue
+        appendProviderItems(state, providerItems, jikanItems, queryTokens, allowHentai)
+        appendJikanItems(state, jikanItems, queryTokens, allowHentai)
+        return rankByRelevance(query, state.merged)
+    }
 
-            val candidateTitles = listOfNotNull(
-                provider.englishTitle,
-                provider.romajiTitle,
-                provider.title,
-            ).map(::normalizeTitle).filter { it.isNotEmpty() }
-            if (candidateTitles.any { it in seenNormalizedTitles }) continue
-            if (queryTokens.isNotEmpty() && !matchesQueryTokens(candidateTitles, queryTokens)) continue
+    private fun appendProviderItems(
+        state: MergeState,
+        providerItems: List<ProviderAnime>,
+        jikanItems: List<JikanAnimeInfo>,
+        queryTokens: List<String>,
+        allowHentai: Boolean,
+    ) {
+        val jikanByMalId = jikanItems.associateBy { it.malId }
+        for (provider in providerItems) {
+            if (!allowHentai && provider.isAdultOnlyProvider()) continue
+            val anilistId = provider.anilistId?.takeIf { it > 0 }
+            if (anilistId != null && anilistId in state.seenIds) continue
+
+            val dedupTitles = collectProviderDedupTitles(provider)
+            if (dedupTitles.any { it in state.seenNormalizedTitles }) continue
+            val matchTitles = collectProviderNormalizedTitles(provider)
+            if (queryTokens.isNotEmpty() && !matchesQueryTokens(matchTitles, queryTokens)) continue
 
             val jikanMatch = provider.malId?.let { jikanByMalId[it] }
                 ?: findBestJikanMatch(provider, jikanItems)
             if (!allowHentai && jikanMatch?.isHentai() == true) continue
             val malId = provider.malId ?: jikanMatch?.malId
-            if (malId != null) seenMalIds.add(malId)
+            if (malId != null && malId in state.seenMalIds) continue
+            if (malId != null) state.seenMalIds.add(malId)
 
-            val resolvedId = if (anilistId != null) {
-                anilistId
-            } else {
-                nextSyntheticId(provider.providerId.hashCode(), seenIds)
-            }
+            val resolvedId = anilistId ?: nextSyntheticId(provider.providerId.hashCode(), state.seenIds)
+            state.seenIds.add(resolvedId)
+            dedupTitles.forEach { state.seenNormalizedTitles.add(it) }
 
-            seenIds.add(resolvedId)
-            candidateTitles.forEach { seenNormalizedTitles.add(it) }
             val displayTitle = provider.englishTitle ?: provider.title
-            fallbackLookup[resolvedId] = SearchFallbackMeta(
-                providerId = provider.providerId,
-                malId = malId,
-                fallbackTitle = displayTitle,
+            putFallbackMeta(
+                mediaId = resolvedId,
+                meta = SearchFallbackMeta(
+                    providerId = provider.providerId,
+                    malId = malId,
+                    fallbackTitle = displayTitle,
+                ),
             )
-
-            val genrePreview = jikanMatch?.genres
-                ?.take(3)
-                ?.takeIf { it.isNotEmpty() }
-                ?.toImmutableList()
-                ?: persistentListOf("ani-cli")
-
-            merged.add(
-                Media.Medium(
-                    id = resolvedId,
-                    coverImage = jikanMatch?.coverImageUrl ?: provider.coverImage,
-                    title = displayTitle,
-                    season = null,
-                    seasonYear = jikanMatch?.year ?: provider.seasonYear,
-                    studios = genrePreview,
-                    format = (jikanMatch?.type ?: provider.format)
-                        ?.let { Media.Format.safeValueOf(it.uppercase()) },
-                    episodes = jikanMatch?.episodes ?: provider.episodeCount,
+            state.merged.add(
+                createProviderMedium(
+                    resolvedId = resolvedId,
+                    displayTitle = displayTitle,
+                    provider = provider,
+                    jikanMatch = jikanMatch,
                 )
             )
         }
+    }
 
+    private fun appendJikanItems(
+        state: MergeState,
+        jikanItems: List<JikanAnimeInfo>,
+        queryTokens: List<String>,
+        allowHentai: Boolean,
+    ) {
         for (jikan in jikanItems) {
             if (!allowHentai && jikan.isHentai()) continue
-            if (jikan.malId in seenMalIds) continue
-            val candidateTitles = listOfNotNull(
-                jikan.titleEnglish,
-                jikan.title,
-                jikan.titleJapanese,
-            ).map(::normalizeTitle).filter { it.isNotEmpty() }
-            if (candidateTitles.any { it in seenNormalizedTitles }) continue
+            if (jikan.malId in state.seenMalIds) continue
 
-            val resolvedId = nextSyntheticId(jikan.malId, seenIds)
-            seenIds.add(resolvedId)
-            seenMalIds.add(jikan.malId)
-            candidateTitles.forEach { seenNormalizedTitles.add(it) }
+            val dedupTitles = collectJikanDedupTitles(jikan)
+            if (dedupTitles.any { it in state.seenNormalizedTitles }) continue
+            val matchTitles = collectJikanNormalizedTitles(jikan)
+            if (queryTokens.isNotEmpty() && !matchesQueryTokens(matchTitles, queryTokens)) continue
+
+            val resolvedId = nextSyntheticId(jikan.malId, state.seenIds)
+            state.seenIds.add(resolvedId)
+            state.seenMalIds.add(jikan.malId)
+            dedupTitles.forEach { state.seenNormalizedTitles.add(it) }
+
             val displayTitle = jikan.titleEnglish ?: jikan.title
-            fallbackLookup[resolvedId] = SearchFallbackMeta(
-                providerId = null,
-                malId = jikan.malId,
-                fallbackTitle = displayTitle,
+            putFallbackMeta(
+                mediaId = resolvedId,
+                meta = SearchFallbackMeta(
+                    providerId = null,
+                    malId = jikan.malId,
+                    fallbackTitle = displayTitle,
+                ),
             )
-
-            merged.add(
-                Media.Medium(
-                    id = resolvedId,
-                    coverImage = jikan.coverImageUrl,
-                    title = displayTitle,
-                    season = null,
-                    seasonYear = jikan.year,
-                    studios = jikan.genres.take(3).toImmutableList(),
-                    format = jikan.type?.let { Media.Format.safeValueOf(it.uppercase()) },
-                    episodes = jikan.episodes,
-                )
-            )
+            state.merged.add(createJikanMedium(resolvedId, displayTitle, jikan))
         }
-
-        return rankByRelevance(query, merged)
     }
 
-    private fun computeRelevanceScore(rawTitle: String?, normalizedQuery: String): Int {
-        val title = normalizeTitle(rawTitle.orEmpty())
-        if (title.isEmpty()) return 0
-        val strippedVariant = title
-            .replace("(uncensored)", "")
-            .replace("(censored)", "")
-            .trim()
+    private fun createProviderMedium(
+        resolvedId: Int,
+        displayTitle: String,
+        provider: ProviderAnime,
+        jikanMatch: JikanAnimeInfo?,
+    ): Media.Medium {
+        val genrePreview = jikanMatch?.genres
+            ?.take(JIKAN_GENRE_PREVIEW_LIMIT)
+            ?.takeIf { it.isNotEmpty() }
+            ?.toImmutableList()
+            ?: persistentListOf("ani-cli")
+        val searchTitles = listOfNotNull(
+            provider.englishTitle,
+            provider.romajiTitle,
+            provider.title,
+            jikanMatch?.titleEnglish,
+            jikanMatch?.title,
+            jikanMatch?.titleJapanese,
+        )
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toImmutableList()
+
+        return Media.Medium(
+            id = resolvedId,
+            coverImage = jikanMatch?.coverImageUrl ?: provider.coverImage,
+            title = displayTitle,
+            season = null,
+            seasonYear = jikanMatch?.year ?: provider.seasonYear,
+            studios = genrePreview,
+            format = (jikanMatch?.type ?: provider.format)
+                ?.let { Media.Format.safeValueOf(it.uppercase()) },
+            episodes = jikanMatch?.episodes ?: provider.episodeCount,
+            searchTitles = searchTitles,
+        )
+    }
+
+    private fun createJikanMedium(
+        resolvedId: Int,
+        displayTitle: String,
+        jikan: JikanAnimeInfo,
+    ): Media.Medium {
+        val searchTitles = listOfNotNull(
+            jikan.titleEnglish,
+            jikan.title,
+            jikan.titleJapanese,
+        )
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toImmutableList()
+
+        return Media.Medium(
+            id = resolvedId,
+            coverImage = jikan.coverImageUrl,
+            title = displayTitle,
+            season = null,
+            seasonYear = jikan.year,
+            studios = jikan.genres.take(JIKAN_GENRE_PREVIEW_LIMIT).toImmutableList(),
+            format = jikan.type?.let { Media.Format.safeValueOf(it.uppercase()) },
+            episodes = jikan.episodes,
+            searchTitles = searchTitles,
+        )
+    }
+
+    private fun putFallbackMeta(mediaId: Int, meta: SearchFallbackMeta) {
+        synchronized(fallbackLookup) {
+            fallbackLookup[mediaId] = meta
+        }
+    }
+
+    private fun computeMediaRelevanceTier(
+        item: Media.Medium,
+        normalizedQuery: String,
+        wordRegex: Regex,
+    ): Int {
+        var bestTier = TIER_OTHER
+        item.title?.let { title ->
+            bestTier = maxOf(bestTier, computeTitleMatchTier(title, normalizedQuery, wordRegex))
+        }
+        for (altTitle in item.searchTitles) {
+            bestTier = maxOf(bestTier, computeTitleMatchTier(altTitle, normalizedQuery, wordRegex))
+            if (bestTier == TIER_EXACT_MATCH) break
+        }
+        return bestTier
+    }
+
+    private fun computeTitleMatchTier(
+        rawTitle: String,
+        normalizedQuery: String,
+        wordRegex: Regex,
+    ): Int {
+        val title = normalizeTitle(rawTitle)
+        if (title.isEmpty()) return TIER_OTHER
+        val strippedVariant = normalizeForDedup(rawTitle)
         return when {
-            title == normalizedQuery -> SCORE_EXACT_MATCH
-            strippedVariant == normalizedQuery -> SCORE_VARIANT_EXACT
-            title.startsWith(normalizedQuery) -> {
-                SCORE_PREFIX_MATCH - (title.length - normalizedQuery.length).coerceAtMost(500)
-            }
-            Regex("""\b${Regex.escape(normalizedQuery)}\b""").containsMatchIn(title) -> {
-                SCORE_WORD_MATCH - (title.length - normalizedQuery.length).coerceAtMost(500)
-            }
-            title.contains(normalizedQuery) -> {
-                SCORE_SUBSTRING_MATCH - (title.length - normalizedQuery.length).coerceAtMost(500)
-            }
-            else -> 0
+            title == normalizedQuery -> TIER_EXACT_MATCH
+            strippedVariant == normalizedQuery -> TIER_VARIANT_EXACT
+            title.startsWith("$normalizedQuery ") ||
+                strippedVariant.startsWith("$normalizedQuery ") -> TIER_PREFIX_WORD
+            wordRegex.containsMatchIn(title) -> TIER_WORD_MATCH
+            title.startsWith(normalizedQuery) -> TIER_PREFIX_CHAR
+            title.contains(normalizedQuery) -> TIER_SUBSTRING_MATCH
+            else -> TIER_OTHER
         }
     }
+
+    private suspend inline fun <T> safeFetch(
+        timeoutMs: Long,
+        crossinline block: suspend () -> List<T>,
+    ): List<T> = withTimeoutOrNull(timeoutMs) {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+            emptyList()
+        }
+    }.orEmpty()
 
     private fun cacheKey(query: String, allowHentai: Boolean): String? {
         val normalized = normalizeKey(query)
@@ -302,10 +619,45 @@ class ProviderSearchHelper @Inject constructor(
         genres.any { it.equals("Hentai", ignoreCase = true) } ||
             rating?.contains("Hentai", ignoreCase = true) == true
 
+    private fun ProviderAnime.isAdultOnlyProvider(): Boolean =
+        providerId.startsWith(HentaiStreamParser.PROVIDER_PREFIX) ||
+            providerId.startsWith(HentaimamaParser.PROVIDER_PREFIX) ||
+            providerId.startsWith(Hanime1Parser.PROVIDER_PREFIX)
+
     private fun normalizeKey(query: String): String = query.trim().lowercase()
 
     private fun normalizeTitle(raw: String): String =
-        raw.trim().lowercase().replace(Regex("""\s+"""), " ")
+        raw.lowercase()
+            .replace(PUNCTUATION_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+
+    private fun normalizeForDedup(raw: String): String =
+        normalizeTitle(raw.replace(VARIANT_TAG_REGEX, " "))
+
+    private fun collectProviderDedupTitles(provider: ProviderAnime): List<String> =
+        listOfNotNull(provider.englishTitle, provider.romajiTitle, provider.title)
+            .map(::normalizeForDedup)
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun collectProviderNormalizedTitles(provider: ProviderAnime): List<String> =
+        listOfNotNull(provider.englishTitle, provider.romajiTitle, provider.title)
+            .map(::normalizeTitle)
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun collectJikanDedupTitles(jikan: JikanAnimeInfo): List<String> =
+        listOfNotNull(jikan.titleEnglish, jikan.title, jikan.titleJapanese)
+            .map(::normalizeForDedup)
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun collectJikanNormalizedTitles(jikan: JikanAnimeInfo): List<String> =
+        listOfNotNull(jikan.titleEnglish, jikan.title, jikan.titleJapanese)
+            .map(::normalizeTitle)
+            .filter { it.isNotEmpty() }
+            .distinct()
 
     private fun matchesQueryTokens(candidateTitles: List<String>, queryTokens: List<String>): Boolean {
         return candidateTitles.any { title ->
@@ -314,9 +666,9 @@ class ProviderSearchHelper @Inject constructor(
     }
 
     private fun nextSyntheticId(seed: Int, seenIds: Set<Int>): Int {
-        var candidate = -(seed.absoluteValue.coerceAtLeast(1))
+        var candidate = -(seed.toLong().absoluteValue.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt())
         while (candidate in seenIds) {
-            candidate -= 1
+            candidate = if (candidate == Int.MIN_VALUE) -1 else candidate - 1
         }
         return candidate
     }
@@ -325,18 +677,10 @@ class ProviderSearchHelper @Inject constructor(
         provider: ProviderAnime,
         jikanItems: List<JikanAnimeInfo>,
     ): JikanAnimeInfo? {
-        val titles = listOfNotNull(
-            provider.englishTitle,
-            provider.romajiTitle,
-            provider.title,
-        ).map(::normalizeTitle).filter { it.isNotEmpty() }
+        val titles = collectProviderDedupTitles(provider)
         return jikanItems.firstOrNull { jikan ->
-            val jikanTitles = listOfNotNull(
-                jikan.titleEnglish,
-                jikan.title,
-                jikan.titleJapanese,
-            ).map(::normalizeTitle).filter { it.isNotEmpty() }
-            titles.any { t -> jikanTitles.any { jt -> jt == t } }
+            val jikanTitles = collectJikanDedupTitles(jikan)
+            titles.any { title -> jikanTitles.any { jt -> jt == title } }
         }
     }
 }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -136,6 +137,7 @@ import com.imashnake.animite.core.ui.component.RejectButton
 import com.imashnake.animite.core.ui.ext.copy
 import com.imashnake.animite.core.ui.ext.horizontalOnly
 import com.imashnake.animite.explore.searchbar.SearchFallbackMeta
+import com.imashnake.animite.explore.searchbar.SearchLoadingBar
 import com.imashnake.animite.media.ext.icon
 import com.imashnake.animite.media.ext.res
 import kotlinx.collections.immutable.ImmutableList
@@ -166,6 +168,7 @@ fun ExploreScreen(
     val insetAndNavigationPaddingValues = contentWindowInsets.asPaddingValues() + navigationComponentPaddingValues
 
     val explorePage by viewModel.explorePage.collectAsState()
+    val isSearching by viewModel.isSearching.collectAsState()
 
     var showFilterBottomSheet by rememberSaveable { mutableStateOf(false) }
     val filterSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
@@ -245,6 +248,7 @@ fun ExploreScreen(
             ) {
                 SearchBar(
                     searchQuery = searchQuery,
+                    isSearching = isSearching && !searchQuery.isNullOrBlank(),
                     onSearch = { viewModel.setSearchQuery(it) },
                     modifier = Modifier
                         .clip(CircleShape)
@@ -272,6 +276,11 @@ fun ExploreScreen(
                     )
                 }
             }
+
+            SearchLoadingBar(
+                isSearching = isSearching && !searchQuery.isNullOrBlank(),
+                modifier = Modifier.padding(horizontal = LocalPaddings.current.large + 12.dp),
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -315,8 +324,8 @@ fun ExploreScreen(
             AnimatedContent(
                 targetState = explorePage is Resource.Success,
                 transitionSpec = {
-                    fadeIn(tween(1000))
-                        .togetherWith(fadeOut(tween(1000)))
+                    fadeIn(tween(220))
+                        .togetherWith(fadeOut(tween(220)))
                 },
             ) {
                 if (it) {
@@ -430,6 +439,7 @@ fun ExploreScreen(
 @Composable
 private fun SearchBar(
     searchQuery: String?,
+    isSearching: Boolean,
     onSearch: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -457,11 +467,23 @@ private fun SearchBar(
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
         leadingIcon = {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
+            AnimatedContent(
+                targetState = isSearching,
+                label = "explore_search_leading_indicator",
+            ) { searching ->
+                if (searching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         },
         trailingIcon = {
             IconButton(
