@@ -45,7 +45,7 @@ data class LogStats(
 @Singleton
 class AppLogger internal constructor(
     private val logDir: File,
-    private val headerProvider: () -> String,
+    private val headerProvider: (() -> String)? = null,
     private val maxFileSizeBytes: Long = MAX_FILE_SIZE_BYTES,
 ) {
     @Inject
@@ -53,9 +53,12 @@ class AppLogger internal constructor(
         @ApplicationContext context: Context,
     ) : this(
         logDir = File(context.filesDir, LOG_DIR_NAME),
-        headerProvider = { DeviceInfoProvider.buildHeader(appVersionName, appVersionCode) },
+        headerProvider = null,
         maxFileSizeBytes = MAX_FILE_SIZE_BYTES,
     )
+
+    private fun buildHeader(): String =
+        headerProvider?.invoke() ?: DeviceInfoProvider.buildHeader(appVersionName, appVersionCode)
 
     private val lock = Any()
     private val currentFile: File get() = File(logDir, CURRENT_LOG_NAME)
@@ -200,7 +203,7 @@ class AppLogger internal constructor(
             if (currentFile.exists() && currentFile.length() > 0L) {
                 currentFile.inputStream().use { it.copyTo(out) }
             } else {
-                out.write(headerProvider().toByteArray(Charsets.UTF_8))
+                out.write(buildHeader().toByteArray(Charsets.UTF_8))
             }
             out.flush()
         }
@@ -218,7 +221,7 @@ class AppLogger internal constructor(
         }
         if (isNewOrEmpty) {
             writer?.apply {
-                write(headerProvider())
+                write(buildHeader())
                 flush()
             }
         }
