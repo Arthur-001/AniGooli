@@ -116,9 +116,7 @@ class AppLogger internal constructor(
                 val activeWriter = writer ?: return@runCatching
                 activeWriter.write(formatted)
                 activeWriter.newLine()
-                if (level == LogLevel.ERROR || level == LogLevel.FATAL) {
-                    activeWriter.flush()
-                }
+                activeWriter.flush()
                 refreshStatsLocked()
             }
         }
