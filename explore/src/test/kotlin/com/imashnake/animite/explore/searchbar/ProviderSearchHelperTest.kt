@@ -8,6 +8,8 @@ import com.imashnake.animite.api.anilist.sanitize.media.Page
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -390,12 +392,76 @@ class ProviderSearchHelperTest {
         assertEquals(coverUrl, meta?.fallbackCoverImage)
     }
 
+    @Test
+    fun `streaming provider batches emit fast providers without waiting for slower providers`() = runTest {
+        val helper = ProviderSearchHelper(
+            providerFetcher = { _, _ -> emptyList() },
+            jikanFetcher = { _ ->
+                delay(400L)
+                emptyList()
+            },
+            providerStreamFetcher = { _, _ ->
+                flow {
+                    delay(50L)
+                    emit(
+                        listOf(
+                            ProviderAnime(
+                                providerId = "hianime:naruto-fast",
+                                anilistId = null,
+                                title = "Naruto Fast",
+                            )
+                        )
+                    )
+                    delay(300L)
+                    emit(
+                        listOf(
+                            ProviderAnime(
+                                providerId = "miruro:naruto-slow",
+                                anilistId = null,
+                                title = "Naruto Slow",
+                            )
+                        )
+                    )
+                }
+            },
+        )
+
+        val emissions = helper.searchAnimeProgressive(
+            query = "Naruto",
+            allowHentai = false,
+            fetchAnilist = {
+                delay(20L)
+                Page(
+                    list = listOf(medium(id = 20, title = "Naruto")).toImmutableList(),
+                    info = null,
+                )
+            },
+        ).toList()
+
+        // 0: initial loading, 1: AniList (20ms), 2: fast provider (50ms), 3: slow provider (350ms), 4: done (400ms)
+        assertTrue(emissions.size >= 4)
+        assertEquals(listOf("Naruto"), emissions[1].results.map { it.title })
+        assertTrue(emissions[1].isSearching)
+        assertEquals(listOf("Naruto", "Naruto Fast"), emissions[2].results.map { it.title })
+        assertTrue(emissions[2].isSearching)
+        val final = emissions.last()
+        assertFalse(final.isSearching)
+        assertEquals(listOf("Naruto", "Naruto Fast", "Naruto Slow"), final.results.map { it.title })
+    }
+
     private fun createHelper(
         providerFetcher: suspend (String, Boolean) -> List<ProviderAnime> = { _, _ -> emptyList() },
         jikanFetcher: suspend (String) -> List<JikanAnimeInfo> = { _ -> emptyList() },
+        providerStreamFetcher: (String, Boolean) -> Flow<List<ProviderAnime>> = { query, includeAdult ->
+            flow {
+                val items = providerFetcher(query, includeAdult)
+                if (items.isNotEmpty()) emit(items)
+            }
+        },
     ) = ProviderSearchHelper(
         providerFetcher = providerFetcher,
         jikanFetcher = jikanFetcher,
+        providerStreamFetcher = providerStreamFetcher,
     )
 
     private fun medium(

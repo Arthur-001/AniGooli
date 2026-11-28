@@ -175,9 +175,12 @@ class SearchViewModel @Inject constructor(
         savedStateHandle[Constants.MEDIA_TYPE] = mediaType
     }
 
-    /** Updates draft input text without firing network requests. */
+    /** Updates draft input text without firing network requests, clearing results when blank. */
     fun updateDraftQuery(text: String) {
         savedStateHandle[DRAFT_QUERY] = text
+        if (text.isBlank() && submittedQueryFlow.value != null) {
+            savedStateHandle[SUBMITTED_QUERY] = null
+        }
     }
 
     /** Submits the current [draftQuery] (or [explicitQuery]) to execute search and refresh cache. */
@@ -187,9 +190,12 @@ class SearchViewModel @Inject constructor(
             clearSearch()
             return
         }
+        val previous = submittedQueryFlow.value
         savedStateHandle[DRAFT_QUERY] = target
         savedStateHandle[SUBMITTED_QUERY] = target
-        searchTrigger.tryEmit(Unit)
+        if (previous == target) {
+            searchTrigger.tryEmit(Unit)
+        }
     }
 
     /** Clears both draft and submitted search text and resets results. */

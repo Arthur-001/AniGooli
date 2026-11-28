@@ -91,7 +91,7 @@ class ExploreViewModel @Inject constructor(
 
     private val navArgs = savedStateHandle.toRoute<ExploreRoute>()
 
-    private val refreshTrigger = MutableSharedFlow<Unit>()
+    private val refreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     var useNetwork = false
 
@@ -361,8 +361,8 @@ class ExploreViewModel @Inject constructor(
         transform = ::Pair,
     ).onEach { (strategy, _) ->
         _isSearching.value = !strategy.search.isNullOrBlank()
-    }.debounce {
-        if (shouldDebounce) {
+    }.debounce { (strategy, _) ->
+        if (shouldDebounce && !strategy.search.isNullOrBlank()) {
             SEARCH_DEBOUNCE_MS
         } else {
             shouldDebounce = true
@@ -477,6 +477,12 @@ class ExploreViewModel @Inject constructor(
     fun setSearchQuery(searchQuery: String?) {
         stateStore.searchQuery.value = searchQuery
         stateStore.page.value = 1
+    }
+
+    /** Immediately executes the current search query without waiting for debounce. */
+    fun submitSearchQuery() {
+        shouldDebounce = false
+        refreshTrigger.tryEmit(Unit)
     }
 
     fun setMediaType(type: String) {

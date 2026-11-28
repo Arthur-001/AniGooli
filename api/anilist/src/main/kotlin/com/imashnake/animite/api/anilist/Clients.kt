@@ -10,6 +10,7 @@ import com.apollographql.cache.normalized.memory.MemoryCacheFactory
 import com.apollographql.cache.normalized.sql.SqlNormalizedCacheFactory
 import com.imashnake.animite.api.anilist.cache.Cache.cache
 import com.imashnake.animite.api.preferences.PreferencesRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 
@@ -56,6 +57,8 @@ private val aniListLoggingInterceptor = object : HttpInterceptor {
                 AppLog.e("AniListApi", "HTTP ${response.statusCode} for $opName")
             }
             response
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
             AppLog.e("AniListApi", "Request failed for $opName: ${e.message}", e)
             throw e

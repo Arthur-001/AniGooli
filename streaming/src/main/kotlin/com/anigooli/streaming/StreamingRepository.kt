@@ -6,7 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -38,6 +41,44 @@ class StreamingRepository @Inject constructor(
 
     /** Returns current status metadata for the active streaming script. */
     suspend fun getExtractorStatus(): ExtractorStatus = scriptManager.getStatus()
+
+    /**
+     * Streams results from each streaming provider independently in parallel as soon as
+     * each provider responds, avoiding blocking fast providers behind slower/timed-out ones.
+     */
+    fun searchProviderProgressive(
+        query: String,
+        includeAdult: Boolean = true,
+    ): Flow<List<ProviderAnime>> = channelFlow {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@channelFlow
+        launch(Dispatchers.IO) {
+            val miruro = safeProviderSearch {
+                val req = runtime.buildSearchRequest(trimmed)
+                val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
+                runtime.parseSearchResponse(resp.body)
+            }
+            if (miruro.isNotEmpty()) send(miruro)
+        }
+        launch(Dispatchers.IO) {
+            val hianime = safeProviderSearch { searchHianime(trimmed) }
+            if (hianime.isNotEmpty()) send(hianime)
+        }
+        if (includeAdult) {
+            launch(Dispatchers.IO) {
+                val hentaiStream = safeProviderSearch { searchHentaiStream(trimmed) }
+                if (hentaiStream.isNotEmpty()) send(hentaiStream)
+            }
+            launch(Dispatchers.IO) {
+                val hentaimama = safeProviderSearch { searchHentaimama(trimmed) }
+                if (hentaimama.isNotEmpty()) send(hentaimama)
+            }
+            launch(Dispatchers.IO) {
+                val hanime1 = safeProviderSearch { searchHanime1(trimmed) }
+                if (hanime1.isNotEmpty()) send(hanime1)
+            }
+        }
+    }
 
     /**
      * Searches the streaming providers directly by [query], optionally skipping adult-only

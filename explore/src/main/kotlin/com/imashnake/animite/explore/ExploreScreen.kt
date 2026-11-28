@@ -251,6 +251,7 @@ fun ExploreScreen(
                     searchQuery = searchQuery,
                     isSearching = isSearching && !searchQuery.isNullOrBlank(),
                     onSearch = { viewModel.setSearchQuery(it) },
+                    onSubmitSearch = { viewModel.submitSearchQuery() },
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
@@ -451,6 +452,7 @@ private fun SearchBar(
     searchQuery: String?,
     isSearching: Boolean,
     onSearch: (String?) -> Unit,
+    onSubmitSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusRequester = remember { FocusRequester() }
@@ -462,7 +464,7 @@ private fun SearchBar(
     TextField(
         value = searchQuery.orEmpty(),
         onValueChange = {
-            onSearch(it.ifEmpty { null })
+            onSearch(it.ifBlank { null })
         },
         modifier = modifier.focusRequester(focusRequester),
         textStyle = MaterialTheme.typography.labelLarge,
@@ -475,7 +477,12 @@ private fun SearchBar(
         singleLine = true,
         colors = searchTextFieldColors(),
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+        keyboardActions = KeyboardActions(
+            onSearch = {
+                keyboardController?.hide()
+                onSubmitSearch()
+            }
+        ),
         leadingIcon = {
             AnimatedContent(
                 targetState = isSearching,

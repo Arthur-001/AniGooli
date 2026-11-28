@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,7 +29,7 @@ import javax.inject.Singleton
 import kotlin.math.absoluteValue
 
 private const val ANILIST_SEARCH_TIMEOUT_MS = 5_000L
-private const val FALLBACK_SEARCH_TIMEOUT_MS = 3_500L
+private const val FALLBACK_SEARCH_TIMEOUT_MS = 2_500L
 private const val JIKAN_SEARCH_LIMIT = 10
 private const val JIKAN_GENRE_PREVIEW_LIMIT = 3
 private const val MAX_CACHE_ENTRIES = 50
@@ -101,6 +102,12 @@ private data class MergeState(
 class ProviderSearchHelper internal constructor(
     private val providerFetcher: suspend (String, Boolean) -> List<ProviderAnime>,
     private val jikanFetcher: suspend (String) -> List<JikanAnimeInfo>,
+    private val providerStreamFetcher: (String, Boolean) -> Flow<List<ProviderAnime>> = { query, includeAdult ->
+        flow {
+            val items = providerFetcher(query, includeAdult)
+            if (items.isNotEmpty()) emit(items)
+        }
+    },
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     @Inject
@@ -114,6 +121,9 @@ class ProviderSearchHelper internal constructor(
         },
         jikanFetcher = { query ->
             jikanMetadataClient.searchAnime(query, limit = JIKAN_SEARCH_LIMIT)
+        },
+        providerStreamFetcher = { query, includeAdult ->
+            streamingRepository.searchProviderProgressive(query, includeAdult = includeAdult)
         },
     )
 
@@ -193,7 +203,8 @@ class ProviderSearchHelper internal constructor(
         val stateLock = Mutex()
         var anilistPage: Page<Media.Medium>? = null
         var anilistFailed = false
-        var providerItems: List<ProviderAnime> = emptyList()
+        val providerItems = ArrayList<ProviderAnime>()
+        val seenProviderIds = HashSet<String>()
         var jikanItems: List<JikanAnimeInfo> = emptyList()
         var pendingSources = TOTAL_PARALLEL_SOURCES
         var lastEmittedIds: List<Int>? = initialResults.map { it.id }.takeIf { it.isNotEmpty() }
@@ -202,17 +213,24 @@ class ProviderSearchHelper internal constructor(
             newAnilistPage: Page<Media.Medium>? = null,
             hasAnilist: Boolean = false,
             anilistError: Boolean = false,
-            newProviders: List<ProviderAnime>? = null,
+            appendProviders: List<ProviderAnime>? = null,
             newJikan: List<JikanAnimeInfo>? = null,
+            decrementPending: Boolean = true,
         ) {
             stateLock.withLock {
                 if (hasAnilist) {
                     anilistPage = newAnilistPage
                     anilistFailed = anilistError
                 }
-                if (newProviders != null) providerItems = newProviders
+                if (appendProviders != null) {
+                    for (item in appendProviders) {
+                        if (seenProviderIds.add(item.providerId)) {
+                            providerItems.add(item)
+                        }
+                    }
+                }
                 if (newJikan != null) jikanItems = newJikan
-                pendingSources -= 1
+                if (decrementPending) pendingSources -= 1
 
                 val ranked = buildMergedAndRanked(
                     query = trimmed,
@@ -257,10 +275,20 @@ class ProviderSearchHelper internal constructor(
         }
 
         launch {
-            val providers = safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) {
-                providerFetcher(trimmed, allowHentai)
+            try {
+                withTimeoutOrNull(FALLBACK_SEARCH_TIMEOUT_MS) {
+                    providerStreamFetcher(trimmed, allowHentai).collect { batch ->
+                        if (batch.isNotEmpty()) {
+                            publishUpdate(appendProviders = batch, decrementPending = false)
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+                AppLog.w("ProviderSearch", "Provider stream search error: ${e.message}", e)
             }
-            publishUpdate(newProviders = providers)
+            publishUpdate(decrementPending = true)
         }
 
         launch {

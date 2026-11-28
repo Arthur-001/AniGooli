@@ -210,9 +210,15 @@ fun SearchFrontDrop(
             query = draftQuery,
             onQueryChange = viewModel::updateDraftQuery,
             onSubmit = {
-                viewModel.submitSearch()
-                isExpanded = false
-                isOverlayOpen = true
+                if (draftQuery.isBlank()) {
+                    viewModel.clearSearch()
+                    isExpanded = false
+                    isOverlayOpen = false
+                } else {
+                    viewModel.submitSearch()
+                    isExpanded = false
+                    isOverlayOpen = true
+                }
             },
             onMinimize = {
                 isExpanded = false

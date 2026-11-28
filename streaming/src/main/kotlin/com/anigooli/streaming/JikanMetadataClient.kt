@@ -1,15 +1,23 @@
 package com.anigooli.streaming
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private const val JIKAN_BASE_URL = "https://api.jikan.moe/v4"
 
@@ -112,7 +120,7 @@ class JikanMetadataClient @Inject constructor(
         runCatching {
             val body = get("$JIKAN_BASE_URL/anime/$malId") ?: return@runCatching null
             json.decodeFromString<JikanSingleResponse>(body).data?.toInfo()
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     /** Searches Jikan v4 with `sfw=false` so Ecchi/Erotica/Hentai metadata and covers resolve cleanly. */
@@ -125,7 +133,7 @@ class JikanMetadataClient @Inject constructor(
                 val url = "$JIKAN_BASE_URL/anime?q=$encoded&sfw=false&limit=${limit.coerceIn(1, 25)}"
                 val body = get(url) ?: return@runCatching emptyList()
                 json.decodeFromString<JikanSearchResponse>(body).data.map { it.toInfo() }
-            }.getOrDefault(emptyList())
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
         }
 
     /** Fetches episode titles for [malId] at [page] (100 episodes per page on Jikan v4). */
@@ -144,18 +152,41 @@ class JikanMetadataClient @Inject constructor(
                         }
                     }
                 }
-            }.getOrDefault(emptyMap())
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyMap())
         }
 
-    private fun get(url: String): String? {
+    private suspend fun get(url: String): String? = suspendCancellableCoroutine { cont ->
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("User-Agent", ExtractorConfig.DEFAULT_USER_AGENT)
             .build()
-        return okHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
-        }
+        val call = okHttpClient.newCall(req)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        try {
+                            val result = if (!resp.isSuccessful) null else resp.body?.string()
+                            if (cont.isActive) {
+                                cont.resume(result)
+                            }
+                        } catch (e: IOException) {
+                            if (cont.isActive) {
+                                cont.resumeWithException(e)
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 
     private fun JikanAnimeDto.toInfo(): JikanAnimeInfo {
