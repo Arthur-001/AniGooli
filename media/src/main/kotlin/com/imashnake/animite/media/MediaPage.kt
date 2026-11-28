@@ -1744,4 +1744,6 @@ data class MediaPage(
     val malId: Int? = null,
     /** Optional display title fallback when AniList entry is absent. */
     val fallbackTitle: String? = null,
+    /** Optional cover image URL fallback when AniList/Jikan entry is absent. */
+    val fallbackCoverImage: String? = null,
 )

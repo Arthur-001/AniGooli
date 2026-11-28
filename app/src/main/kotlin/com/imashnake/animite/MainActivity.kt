@@ -402,6 +402,7 @@ fun MainScreen(
                                         providerId = meta?.providerId,
                                         malId = meta?.malId,
                                         fallbackTitle = meta?.fallbackTitle,
+                                        fallbackCoverImage = meta?.fallbackCoverImage,
                                     )
                                 )
                             }
@@ -459,6 +460,7 @@ fun MainScreen(
                         providerId = meta?.providerId,
                         malId = meta?.malId,
                         fallbackTitle = meta?.fallbackTitle,
+                        fallbackCoverImage = meta?.fallbackCoverImage,
                     )
                 )
             },

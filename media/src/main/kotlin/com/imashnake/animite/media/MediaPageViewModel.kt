@@ -193,7 +193,11 @@ class MediaPageViewModel @Inject constructor(
                     val jikanInfo = navArgs.malId?.takeIf { it > 0 }?.let { jikanMetadataClient.fetchByMalId(it) }
                         ?: navArgs.fallbackTitle?.let { q -> jikanMetadataClient.searchAnime(q, limit = 1).firstOrNull() }
                     jikanInfo?.malId?.takeIf { it > 0 }?.let { resolvedMalId = it }
-                    emit(Resource.success(buildFallbackMedia(jikanInfo)))
+                    val savedCover = navArgs.fallbackCoverImage
+                        ?: libraryRepository.observeAllAnime().firstOrNull()
+                            ?.firstOrNull { it.anime.anilistId == navArgs.id }
+                            ?.anime?.coverUrl
+                    emit(Resource.success(buildFallbackMedia(jikanInfo, savedCover)))
                 }
             }
         },
@@ -696,8 +700,9 @@ class MediaPageViewModel @Inject constructor(
         }
     }
 
-    private fun buildFallbackMedia(jikan: JikanAnimeInfo?): Media {
+    private fun buildFallbackMedia(jikan: JikanAnimeInfo?, fallbackCoverImage: String? = null): Media {
         val displayTitle = jikan?.titleEnglish ?: jikan?.title ?: navArgs.fallbackTitle ?: "Anime"
+        val resolvedCover = fallbackCoverImage ?: jikan?.coverImageUrl
         val format = jikan?.type?.let { Media.Format.safeValueOf(it.uppercase()) }
         val infoList = buildList {
             format?.let { add(Media.Info.Format(it)) }
@@ -705,8 +710,8 @@ class MediaPageViewModel @Inject constructor(
         }.toImmutableList()
         return Media(
             id = navArgs.id,
-            bannerImage = jikan?.coverImageUrl,
-            coverImage = jikan?.coverImageUrl,
+            bannerImage = resolvedCover,
+            coverImage = resolvedCover,
             color = "#00000000",
             title = displayTitle,
             englishTitle = jikan?.titleEnglish ?: navArgs.fallbackTitle,

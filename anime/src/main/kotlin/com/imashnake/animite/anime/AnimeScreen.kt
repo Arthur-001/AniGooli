@@ -286,6 +286,7 @@ fun AnimeScreen(
                         providerId = entry.providerId,
                         malId = entry.malId,
                         fallbackTitle = entry.title,
+                        fallbackCoverImage = entry.coverUrl,
                     )
                 )
             },

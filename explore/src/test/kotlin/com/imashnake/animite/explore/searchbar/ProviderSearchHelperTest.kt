@@ -363,6 +363,33 @@ class ProviderSearchHelperTest {
         assertTrue(merged.all { it.id < 0 })
     }
 
+    @Test
+    fun `provider-only hentai entry preserves cover image in fallback metadata when Jikan has no match`() {
+        val helper = createHelper()
+        val coverUrl = "https://hentai.stream/media/thumb/9999/1.jpg"
+        val merged = helper.mergeAndCachePrefetched(
+            query = "Anal Vampire",
+            anilistResults = emptyList(),
+            providerItems = listOf(
+                ProviderAnime(
+                    providerId = "hentaistream:anal-vampire",
+                    title = "Anal Vampire",
+                    coverImage = coverUrl,
+                ),
+            ),
+            jikanItems = emptyList(),
+            allowHentai = true,
+        )
+
+        assertEquals(1, merged.size)
+        val item = merged.single()
+        assertEquals(coverUrl, item.coverImage)
+        val meta = helper.getFallbackMeta(item.id)
+        assertEquals("hentaistream:anal-vampire", meta?.providerId)
+        assertEquals("Anal Vampire", meta?.fallbackTitle)
+        assertEquals(coverUrl, meta?.fallbackCoverImage)
+    }
+
     private fun createHelper(
         providerFetcher: suspend (String, Boolean) -> List<ProviderAnime> = { _, _ -> emptyList() },
         jikanFetcher: suspend (String) -> List<JikanAnimeInfo> = { _ -> emptyList() },

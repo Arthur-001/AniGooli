@@ -60,6 +60,8 @@ data class SearchFallbackMeta(
     val malId: Int? = null,
     /** Display title fallback. */
     val fallbackTitle: String? = null,
+    /** Cover image URL fallback when AniList/Jikan metadata is unavailable. */
+    val fallbackCoverImage: String? = null,
 )
 
 /**
@@ -439,18 +441,21 @@ class ProviderSearchHelper internal constructor(
             dedupTitles.forEach { state.seenNormalizedTitles.add(it) }
 
             val displayTitle = provider.englishTitle ?: provider.title
+            val resolvedCover = jikanMatch?.coverImageUrl ?: provider.coverImage
             putFallbackMeta(
                 mediaId = resolvedId,
                 meta = SearchFallbackMeta(
                     providerId = provider.providerId,
                     malId = malId,
                     fallbackTitle = displayTitle,
+                    fallbackCoverImage = resolvedCover,
                 ),
             )
             state.merged.add(
                 createProviderMedium(
                     resolvedId = resolvedId,
                     displayTitle = displayTitle,
+                    coverImage = resolvedCover,
                     provider = provider,
                     jikanMatch = jikanMatch,
                 )
@@ -485,6 +490,7 @@ class ProviderSearchHelper internal constructor(
                     providerId = null,
                     malId = jikan.malId,
                     fallbackTitle = displayTitle,
+                    fallbackCoverImage = jikan.coverImageUrl,
                 ),
             )
             state.merged.add(createJikanMedium(resolvedId, displayTitle, jikan))
@@ -494,6 +500,7 @@ class ProviderSearchHelper internal constructor(
     private fun createProviderMedium(
         resolvedId: Int,
         displayTitle: String,
+        coverImage: String?,
         provider: ProviderAnime,
         jikanMatch: JikanAnimeInfo?,
     ): Media.Medium {
@@ -517,7 +524,7 @@ class ProviderSearchHelper internal constructor(
 
         return Media.Medium(
             id = resolvedId,
-            coverImage = jikanMatch?.coverImageUrl ?: provider.coverImage,
+            coverImage = coverImage,
             title = displayTitle,
             season = null,
             seasonYear = jikanMatch?.year ?: provider.seasonYear,
