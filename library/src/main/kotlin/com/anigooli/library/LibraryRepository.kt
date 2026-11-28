@@ -506,6 +506,7 @@ class LibraryRepository @Inject constructor(
         animeTitle: String? = null,
         coverUrl: String? = null,
         lastPositionMs: Long? = null,
+        genreNames: List<String> = emptyList(),
     ) = withContext(Dispatchers.IO) {
         if (activeDeltaMs <= 0L && durationMs <= 0L && (lastPositionMs ?: 0L) <= 0L) return@withContext
         val existing = dao.getWatchedEpisodeRecord(anilistId, episodeNumber)
@@ -538,7 +539,7 @@ class LibraryRepository @Inject constructor(
                     titleNative = null,
                     coverUrl = coverUrl,
                     totalEpisodes = null,
-                    genreNames = emptyList(),
+                    genreNames = genreNames,
                     status = OfflineWatchStatus.WATCHING,
                 )
             }

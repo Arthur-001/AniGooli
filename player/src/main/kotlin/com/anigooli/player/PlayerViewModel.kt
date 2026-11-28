@@ -78,6 +78,8 @@ data class PlayerUiState(
     val animeTitle: String = "",
     /** Cover URL for watch history tracking. */
     val coverUrl: String? = null,
+    /** AniList genre names for auto-adding to the offline library. */
+    val genres: List<String> = emptyList(),
     /** Upstream provider ID for episode/audio switching. */
     val providerId: String? = null,
     /** Current episode identifier. */
@@ -230,6 +232,7 @@ class PlayerViewModel @Inject constructor(
             anilistId = payload.anilistId,
             animeTitle = payload.animeTitle,
             coverUrl = payload.coverUrl,
+            genres = payload.genres,
             providerId = payload.providerId,
             episode = payload.episode,
             allEpisodes = payload.allEpisodes,
@@ -390,6 +393,7 @@ class PlayerViewModel @Inject constructor(
                     animeTitle = current.animeTitle,
                     coverUrl = current.coverUrl,
                     lastPositionMs = positionMs,
+                    genreNames = current.genres,
                 )
             }
         }

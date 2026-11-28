@@ -200,6 +200,7 @@ interface EpisodePlayerNavigator {
         episode: String,
         allEpisodes: List<String>,
         bundle: EpisodeStreamBundle,
+        genres: List<String> = emptyList(),
     )
 
     /** Opens the in-app Media3 gesture player for a locally downloaded episode file. */
@@ -209,6 +210,7 @@ interface EpisodePlayerNavigator {
         episode: String,
         videoFilePath: String,
         subtitleFilePath: String?,
+        genres: List<String> = emptyList(),
     )
 
     /** Opens an online stream or local file directly in external MPV (`is.xyz.mpv`). Returns false if MPV is missing. */

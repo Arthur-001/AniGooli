@@ -467,6 +467,7 @@ class MediaPageViewModel @Inject constructor(
                         episode = episode,
                         videoFilePath = localPath,
                         subtitleFilePath = existingDownload.subtitleFilePath,
+                        genres = currentMedia.genres,
                     )
                 }
             } else {
@@ -476,6 +477,7 @@ class MediaPageViewModel @Inject constructor(
                     episode = episode,
                     videoFilePath = localPath,
                     subtitleFilePath = existingDownload.subtitleFilePath,
+                    genres = currentMedia.genres,
                 )
             }
             return
@@ -543,6 +545,7 @@ class MediaPageViewModel @Inject constructor(
                     episode = episode,
                     allEpisodes = allEps,
                     bundle = bundle,
+                    genres = currentMedia.genres,
                 )
             }.onFailure { err ->
                 val cachedSource = preBufferManager.findCachedSourceForEpisode(currentMedia.id, episode)
@@ -563,6 +566,7 @@ class MediaPageViewModel @Inject constructor(
                             sources = listOf(cachedSource),
                             selectedSource = cachedSource,
                         ),
+                        genres = currentMedia.genres,
                     )
                 } else {
                     _streamingState.update {

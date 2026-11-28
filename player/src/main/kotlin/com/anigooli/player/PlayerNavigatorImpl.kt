@@ -42,6 +42,8 @@ data class PlayerLaunchPayload(
     val localSubtitlePath: String? = null,
     /** Resolved online streams when [isLocalFile] is false. */
     val streamBundle: EpisodeStreamBundle? = null,
+    /** AniList genre names for auto-adding to the offline library. */
+    val genres: List<String> = emptyList(),
 )
 
 /** Concrete [EpisodePlayerNavigator] bound into Hilt [SingletonComponent]. */
@@ -60,6 +62,7 @@ class PlayerNavigatorImpl @Inject constructor(
         episode: String,
         allEpisodes: List<String>,
         bundle: EpisodeStreamBundle,
+        genres: List<String>,
     ) {
         launchStore.pendingLaunch.value = PlayerLaunchPayload(
             anilistId = anilistId,
@@ -70,6 +73,7 @@ class PlayerNavigatorImpl @Inject constructor(
             allEpisodes = allEpisodes,
             isLocalFile = false,
             streamBundle = bundle,
+            genres = genres,
         )
         startPlayerActivity()
     }
@@ -80,6 +84,7 @@ class PlayerNavigatorImpl @Inject constructor(
         episode: String,
         videoFilePath: String,
         subtitleFilePath: String?,
+        genres: List<String>,
     ) {
         launchStore.pendingLaunch.value = PlayerLaunchPayload(
             anilistId = anilistId,
@@ -91,6 +96,7 @@ class PlayerNavigatorImpl @Inject constructor(
             isLocalFile = true,
             localVideoPath = videoFilePath,
             localSubtitlePath = subtitleFilePath,
+            genres = genres,
         )
         startPlayerActivity()
     }
