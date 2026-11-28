@@ -17,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 
 private const val HENTAI = "Hentai"
 private const val ANILIST_MAX_PER_PAGE = 50
@@ -24,6 +26,9 @@ private const val MAX_LATEST_EPISODES_API_PAGES = 5
 private const val MAX_HOME_LATEST_EPISODES_API_PAGES = 2
 private const val MIN_API_PAGES_BEFORE_EARLY_STOP = 3
 private const val LATEST_EPISODES_CACHE_TTL_MS = 300_000L
+private const val EXPLORE_PAGE_CACHE_TTL_MS = 300_000L
+private const val MAX_EXPLORE_PAGE_CACHE_ENTRIES = 40
+private const val EXPLORE_PAGE_CACHE_LOAD_FACTOR = 0.75f
 private const val MILLIS_PER_SECOND = 1000L
 private const val DATE_YEAR_MULTIPLIER = 10000
 private const val START_DATE_OFFSET = 101
@@ -232,6 +237,47 @@ internal object ExplorePaginationHelper {
 }
 
 /**
+ * In-memory LRU + TTL cache keyed by full [FilterStrategy] so Explore pages retain their own
+ * isolated `pageInfo` and sorted items without colliding on Apollo's shared `Page` cache node.
+ */
+internal class ExplorePageCache(
+    private val maxEntries: Int = MAX_EXPLORE_PAGE_CACHE_ENTRIES,
+    private val ttlMs: Long = EXPLORE_PAGE_CACHE_TTL_MS,
+) {
+    private data class Entry(
+        val page: Page<Media.Medium>,
+        val cachedAtMs: Long,
+    )
+
+    private val entries = object : LinkedHashMap<FilterStrategy, Entry>(
+        maxEntries,
+        EXPLORE_PAGE_CACHE_LOAD_FACTOR,
+        true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<FilterStrategy, Entry>?,
+        ): Boolean = size > maxEntries
+    }
+
+    /** Returns the cached [Page] for [key] if present and unexpired at [nowMs], else `null`. */
+    fun get(key: FilterStrategy, nowMs: Long): Page<Media.Medium>? = synchronized(entries) {
+        val entry = entries[key] ?: return null
+        if (nowMs - entry.cachedAtMs >= ttlMs) {
+            entries.remove(key)
+            return null
+        }
+        entry.page
+    }
+
+    /** Stores [page] in the cache for [key] recorded at [nowMs]. */
+    fun put(key: FilterStrategy, page: Page<Media.Medium>, nowMs: Long) {
+        synchronized(entries) {
+            entries[key] = Entry(page = page, cachedAtMs = nowMs)
+        }
+    }
+}
+
+/**
  * Repository for fetching [MediaQuery.Media] or a list of [MediaListQuery.Medium].
  *
  * @param apolloClient Default apollo client.
@@ -250,6 +296,8 @@ class AnilistMediaRepository(
 
     @Volatile
     private var latestEpisodesCache: LatestEpisodesCache? = null
+
+    private val explorePageCache = ExplorePageCache()
 
     /** Fetches a small media list row for the Anime and Manga home screens. */
     fun fetchMediaList(
@@ -299,35 +347,50 @@ class AnilistMediaRepository(
         } else {
             sort
         }
-        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.CacheFirst
+        val safePage = page.coerceAtLeast(1)
         val targetPerPage = perPage.coerceAtLeast(1)
-
-        if (targetPerPage <= ANILIST_MAX_PER_PAGE) {
-            apolloClient.query(
-                buildMediaMediumListQuery(
-                    filterStrategy = this,
-                    queryPage = page.coerceAtLeast(1),
-                    queryPerPage = targetPerPage,
-                    effectiveSort = effectiveSort,
-                )
-            )
-            .fetchPolicy(fetchPolicy)
-            .toFlow()
-            .filter { it.exception == null }
-            .asResult { data ->
-                val items = data.page?.media.orEmpty()
-                    .filterNotNull()
-                    .map { query -> Media.Medium(query.mediaMedium, language) }
-                    .distinctBy { it.id }
-                    .toImmutableList()
-                Page(
-                    list = items,
-                    info = data.page?.pageInfo?.let { Info(it, targetPerPage) }
-                )
-            }
+        val cacheKey = copy(sort = effectiveSort, page = safePage, perPage = targetPerPage)
+        val cachedPage = if (!useNetwork) {
+            explorePageCache.get(cacheKey, System.currentTimeMillis())
         } else {
-            fetchMediaMediumListMultiChunk(
+            null
+        }
+        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.NetworkFirst
+
+        when {
+            cachedPage != null -> flowOf(Result.success(cachedPage))
+            targetPerPage <= ANILIST_MAX_PER_PAGE -> {
+                apolloClient.query(
+                    buildMediaMediumListQuery(
+                        filterStrategy = this,
+                        queryPage = safePage,
+                        queryPerPage = targetPerPage,
+                        effectiveSort = effectiveSort,
+                    )
+                )
+                    .fetchPolicy(fetchPolicy)
+                    .toFlow()
+                    .filter { it.exception == null }
+                    .asResult { data ->
+                        val items = data.page?.media.orEmpty()
+                            .filterNotNull()
+                            .map { query -> Media.Medium(query.mediaMedium, language) }
+                            .distinctBy { it.id }
+                            .toImmutableList()
+                        Page(
+                            list = items,
+                            info = data.page?.pageInfo?.let { Info(it, targetPerPage) }
+                        )
+                    }
+                    .onEach { result ->
+                        result.getOrNull()?.let { freshPage ->
+                            explorePageCache.put(cacheKey, freshPage, System.currentTimeMillis())
+                        }
+                    }
+            }
+            else -> fetchMediaMediumListMultiChunk(
                 filterStrategy = this,
+                cacheKey = cacheKey,
                 targetPerPage = targetPerPage,
                 effectiveSort = effectiveSort,
                 fetchPolicy = fetchPolicy,
@@ -337,6 +400,7 @@ class AnilistMediaRepository(
 
     private fun fetchMediaMediumListMultiChunk(
         filterStrategy: FilterStrategy,
+        cacheKey: FilterStrategy,
         targetPerPage: Int,
         effectiveSort: List<MediaSort>,
         fetchPolicy: FetchPolicy,
@@ -386,21 +450,19 @@ class AnilistMediaRepository(
                     break
                 }
             }
-            emit(
-                Result.success(
-                    ExplorePaginationHelper.buildMultiChunkPage(
-                        combinedItems = combined,
-                        page = safePage,
-                        perPage = targetPerPage,
-                        offsetInFirstChunk = plan.offsetInFirstChunk,
-                        apiLastPage = apiLastPage,
-                        lastFetchedApiPage = lastFetchedApiPage,
-                        lastChunkSize = lastChunkSize,
-                        lastChunkHasNextPage = lastChunkHasNextPage,
-                        apiPerPage = ANILIST_MAX_PER_PAGE,
-                    )
-                )
+            val builtPage = ExplorePaginationHelper.buildMultiChunkPage(
+                combinedItems = combined,
+                page = safePage,
+                perPage = targetPerPage,
+                offsetInFirstChunk = plan.offsetInFirstChunk,
+                apiLastPage = apiLastPage,
+                lastFetchedApiPage = lastFetchedApiPage,
+                lastChunkSize = lastChunkSize,
+                lastChunkHasNextPage = lastChunkHasNextPage,
+                apiPerPage = ANILIST_MAX_PER_PAGE,
             )
+            explorePageCache.put(cacheKey, builtPage, System.currentTimeMillis())
+            emit(Result.success(builtPage))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

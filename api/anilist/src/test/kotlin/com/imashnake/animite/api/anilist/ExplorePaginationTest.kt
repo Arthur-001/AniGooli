@@ -1,15 +1,20 @@
 package com.imashnake.animite.api.anilist
 
 import com.imashnake.animite.api.anilist.sanitize.explore.FilterStrategy
+import com.imashnake.animite.api.anilist.sanitize.media.Info
 import com.imashnake.animite.api.anilist.sanitize.media.Media
+import com.imashnake.animite.api.anilist.sanitize.media.Page
 import com.imashnake.animite.api.anilist.type.MediaFormat
 import com.imashnake.animite.api.anilist.type.MediaSeason
 import com.imashnake.animite.api.anilist.type.MediaSort
 import com.imashnake.animite.api.anilist.type.MediaStatus
 import com.imashnake.animite.api.anilist.type.MediaType
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -232,9 +237,141 @@ class ExplorePaginationTest {
         assertEquals(listOf(10, 11), dedupedPage.list.map { it.id })
     }
 
+    @Test
+    fun `ExplorePageCache isolates pageInfo and item order across search and sort strategies`() {
+        val cache = ExplorePageCache()
+        val now = 1_000L
+
+        val searchStrategy = baseStrategy(
+            page = 1,
+            perPage = 25,
+            sort = listOf(MediaSort.POPULARITY_DESC),
+            search = "Frieren",
+            isLatestEpisodes = false,
+        )
+        val popularityPage1 = baseStrategy(
+            page = 1,
+            perPage = 25,
+            sort = listOf(MediaSort.POPULARITY_DESC),
+            isLatestEpisodes = false,
+        )
+        val popularityPage2 = popularityPage1.copy(page = 2)
+        val trendingPage1 = popularityPage1.copy(sort = listOf(MediaSort.TRENDING_DESC))
+        val scorePage1 = popularityPage1.copy(sort = listOf(MediaSort.SCORE_DESC))
+
+        cache.put(
+            key = searchStrategy,
+            page = Page(
+                list = listOf(medium(52991)).toImmutableList(),
+                info = Info(currentPage = 1, lastPage = 1, hasNextPage = false, perPage = 25),
+            ),
+            nowMs = now,
+        )
+        cache.put(
+            key = popularityPage1,
+            page = Page(
+                list = listOf(medium(16498), medium(101922)).toImmutableList(),
+                info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+            ),
+            nowMs = now,
+        )
+        cache.put(
+            key = popularityPage2,
+            page = Page(
+                list = listOf(medium(20), medium(21)).toImmutableList(),
+                info = Info(currentPage = 2, lastPage = 200, hasNextPage = true, perPage = 25),
+            ),
+            nowMs = now,
+        )
+        cache.put(
+            key = trendingPage1,
+            page = Page(
+                list = listOf(medium(300), medium(301)).toImmutableList(),
+                info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+            ),
+            nowMs = now,
+        )
+        cache.put(
+            key = scorePage1,
+            page = Page(
+                list = listOf(medium(5114), medium(9253)).toImmutableList(),
+                info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+            ),
+            nowMs = now,
+        )
+
+        val cachedSearch = cache.get(searchStrategy, now + 100L)
+        assertNotNull(cachedSearch)
+        assertEquals(listOf(52991), cachedSearch?.list?.map { it.id })
+        assertEquals(1, cachedSearch?.info?.lastPage)
+        assertEquals(false, cachedSearch?.info?.hasNextPage)
+
+        val cachedPopularity1 = cache.get(popularityPage1, now + 100L)
+        assertNotNull(cachedPopularity1)
+        assertEquals(listOf(16498, 101922), cachedPopularity1?.list?.map { it.id })
+        assertEquals(200, cachedPopularity1?.info?.lastPage)
+        assertEquals(true, cachedPopularity1?.info?.hasNextPage)
+
+        val cachedPopularity2 = cache.get(popularityPage2, now + 100L)
+        assertNotNull(cachedPopularity2)
+        assertEquals(listOf(20, 21), cachedPopularity2?.list?.map { it.id })
+        assertEquals(2, cachedPopularity2?.info?.currentPage)
+        assertEquals(200, cachedPopularity2?.info?.lastPage)
+
+        val cachedTrending = cache.get(trendingPage1, now + 100L)
+        assertEquals(listOf(300, 301), cachedTrending?.list?.map { it.id })
+        assertEquals(200, cachedTrending?.info?.lastPage)
+
+        val cachedScore = cache.get(scorePage1, now + 100L)
+        assertEquals(listOf(5114, 9253), cachedScore?.list?.map { it.id })
+        assertEquals(200, cachedScore?.info?.lastPage)
+    }
+
+    @Test
+    fun `ExplorePageCache expires entries after TTL and evicts least recently used`() {
+        val cache = ExplorePageCache(maxEntries = 2, ttlMs = 5_000L)
+        val strategyA = baseStrategy(
+            page = 1,
+            perPage = 25,
+            sort = listOf(MediaSort.POPULARITY_DESC),
+            isLatestEpisodes = false,
+        )
+        val strategyB = strategyA.copy(sort = listOf(MediaSort.TRENDING_DESC))
+        val strategyC = strategyA.copy(sort = listOf(MediaSort.SCORE_DESC))
+
+        val pageA = Page(
+            list = listOf(medium(1)).toImmutableList(),
+            info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+        )
+        val pageB = Page(
+            list = listOf(medium(2)).toImmutableList(),
+            info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+        )
+        val pageC = Page(
+            list = listOf(medium(3)).toImmutableList(),
+            info = Info(currentPage = 1, lastPage = 200, hasNextPage = true, perPage = 25),
+        )
+
+        cache.put(key = strategyA, page = pageA, nowMs = 1_000L)
+        cache.put(key = strategyB, page = pageB, nowMs = 1_000L)
+
+        // Touch strategyA so strategyB becomes the least recently used entry
+        assertNotNull(cache.get(key = strategyA, nowMs = 2_000L))
+
+        cache.put(key = strategyC, page = pageC, nowMs = 2_000L)
+
+        assertNull(cache.get(key = strategyB, nowMs = 2_500L))
+        assertNotNull(cache.get(key = strategyA, nowMs = 5_999L))
+        assertNull(cache.get(key = strategyA, nowMs = 6_000L))
+        assertNotNull(cache.get(key = strategyC, nowMs = 6_000L))
+    }
+
     private fun baseStrategy(
         page: Int,
         perPage: Int,
+        sort: List<MediaSort> = listOf(MediaSort.UPDATED_AT_DESC),
+        search: String? = null,
+        isLatestEpisodes: Boolean = true,
         includedGenres: List<String>? = null,
         excludedGenres: List<String>? = null,
         season: MediaSeason? = null,
@@ -247,9 +384,10 @@ class ExplorePaginationTest {
         isNsfwEnabled: Boolean = false,
     ) = FilterStrategy(
         mediaType = MediaType.ANIME,
-        sort = listOf(MediaSort.UPDATED_AT_DESC),
+        sort = sort,
         page = page,
         perPage = perPage,
+        search = search,
         includedGenres = includedGenres,
         excludedGenres = excludedGenres,
         season = season,
@@ -260,7 +398,7 @@ class ExplorePaginationTest {
         excludedStatuses = excludedStatuses,
         isAdult = isAdult,
         isNsfwEnabled = isNsfwEnabled,
-        isLatestEpisodes = true,
+        isLatestEpisodes = isLatestEpisodes,
     )
 
     private fun entry(

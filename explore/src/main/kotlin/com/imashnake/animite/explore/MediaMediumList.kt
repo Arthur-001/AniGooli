@@ -69,7 +69,9 @@ fun MediaMediumList(
     contentPadding: PaddingValues = PaddingValues(),
     cardSize: MediaCardSize = MediaCardSize.COMPACT,
 ) {
-    var page by remember(pageInfo?.currentPage) { mutableIntStateOf(pageInfo?.currentPage ?: 1) }
+    var page by remember(pageInfo, mediaMediumList.firstOrNull()?.id) {
+        mutableIntStateOf(pageInfo?.currentPage ?: 1)
+    }
     LazyColumn(
         state = state,
         modifier = modifier,
