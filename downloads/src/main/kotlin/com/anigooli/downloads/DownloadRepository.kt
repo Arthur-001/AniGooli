@@ -2,9 +2,12 @@ package com.anigooli.downloads
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -180,6 +183,123 @@ class DownloadRepository @Inject constructor(
                 outFile.absolutePath
             }
         }
+    }
+
+    /**
+     * Copies a completed downloaded episode (and its subtitle file, if present) into the public
+     * `Downloads/AniGooli` folder so it is accessible from the device's Files / My Files app.
+     */
+    suspend fun exportEpisodeToDeviceDownloads(episode: DownloadEpisodeEntity): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val srcPath = episode.videoFilePath?.takeIf { it.isNotBlank() }
+                    ?: error("Downloaded video file path is missing")
+                val srcFile = File(srcPath)
+                require(srcFile.exists() && srcFile.length() > 0L) {
+                    "Downloaded video file does not exist"
+                }
+
+                val safeTitle = episode.animeTitle
+                    .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
+                    .trim()
+                    .ifBlank { "Anime" }
+                val safeEp = episode.episodeNumber
+                    .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+                    .ifBlank { "1" }
+                val ext = srcFile.extension.lowercase().ifBlank { "mp4" }
+                val videoFileName = "${safeTitle}_Ep${safeEp}.$ext"
+                val mimeType = if (ext == "ts") "video/mp2t" else "video/mp4"
+
+                val savedLocation = writeFileToPublicDownloads(
+                    srcFile = srcFile,
+                    fileName = videoFileName,
+                    mimeType = mimeType,
+                )
+
+                val subFile = episode.subtitleFilePath
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0L }
+                if (subFile != null) {
+                    val subExt = subFile.extension.lowercase().ifBlank { "vtt" }
+                    val subMime = when (subExt) {
+                        "vtt" -> "text/vtt"
+                        "srt" -> "application/x-subrip"
+                        else -> "text/plain"
+                    }
+                    runCatching {
+                        writeFileToPublicDownloads(
+                            srcFile = subFile,
+                            fileName = "${safeTitle}_Ep${safeEp}.$subExt",
+                            mimeType = subMime,
+                        )
+                    }
+                }
+                savedLocation
+            }
+        }
+
+    /** Returns a [FileProvider] content URI for sharing a completed downloaded episode directly. */
+    fun getShareableVideoUri(episode: DownloadEpisodeEntity): Uri? {
+        val path = episode.videoFilePath?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(path)
+        if (!file.exists() || file.length() == 0L) return null
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+    }
+
+    private fun writeFileToPublicDownloads(
+        srcFile: File,
+        fileName: String,
+        mimeType: String,
+    ): String {
+        val bufferSize = 64 * 1024
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AniGooli")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Failed to create MediaStore download entry")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    srcFile.inputStream().use { input ->
+                        input.copyTo(out, bufferSize)
+                    }
+                } ?: error("Failed to open output stream")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+            return "Downloads/AniGooli/$fileName"
+        }
+
+        @Suppress("DEPRECATION")
+        val publicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "AniGooli",
+        )
+        val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+            publicDir
+        } else {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "AniGooli")
+                .apply { mkdirs() }
+        }
+        val outFile = File(targetDir, fileName)
+        srcFile.inputStream().use { input ->
+            outFile.outputStream().use { out ->
+                input.copyTo(out, bufferSize)
+            }
+        }
+        MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+        return outFile.absolutePath
     }
 
     /** Returns total disk space used by all completed and partial downloads in bytes. */

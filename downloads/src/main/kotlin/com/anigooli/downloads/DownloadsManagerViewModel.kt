@@ -1,11 +1,15 @@
 package com.anigooli.downloads
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anigooli.streaming.EpisodePlayerNavigator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -53,6 +57,10 @@ class DownloadsManagerViewModel @Inject constructor(
         initialValue = emptyList(),
     )
 
+    private val _events = MutableSharedFlow<String>()
+    /** One-shot user feedback messages (e.g. export to device storage result). */
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
     /** Pauses an active download task. */
     fun pause(episodeId: String) = viewModelScope.launch { repository.pauseDownload(episodeId) }
 
@@ -87,4 +95,21 @@ class DownloadsManagerViewModel @Inject constructor(
             subtitleUrl = episode.subtitleFilePath,
         )
     }
+
+    /** Exports a completed episode to the device's public Downloads/AniGooli folder. */
+    fun saveToDevice(episode: DownloadEpisodeEntity) {
+        viewModelScope.launch {
+            _events.emit("Saving Episode ${episode.episodeNumber} to My Files...")
+            repository.exportEpisodeToDeviceDownloads(episode)
+                .onSuccess { location ->
+                    _events.emit("Saved to $location")
+                }
+                .onFailure { err ->
+                    _events.emit("Save failed: ${err.message ?: "Unknown error"}")
+                }
+        }
+    }
+
+    /** Returns a shareable [Uri] for [episode], or null if the file is unavailable. */
+    fun getShareUri(episode: DownloadEpisodeEntity): Uri? = repository.getShareableVideoUri(episode)
 }

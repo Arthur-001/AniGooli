@@ -1,5 +1,6 @@
 package com.anigooli.downloads
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,13 +19,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -34,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +78,12 @@ fun DownloadsManagerScreen(
     val context = LocalContext.current
     var pendingDeleteAnime by remember { mutableStateOf<AnimeDownloadsGroup?>(null) }
     var pendingDeleteEpisode by remember { mutableStateOf<DownloadEpisodeEntity?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val totalBytes = remember(groups) { groups.sumOf { it.totalBytes } }
 
@@ -142,6 +155,31 @@ fun DownloadsManagerScreen(
                         },
                         onPause = viewModel::pause,
                         onResume = viewModel::resume,
+                        onSaveToDevice = viewModel::saveToDevice,
+                        onShareEpisode = { ep ->
+                            val uri = viewModel.getShareUri(ep)
+                            if (uri == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Video file is unavailable for sharing",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                val isTs = ep.videoFilePath?.endsWith(".ts", ignoreCase = true) == true
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = if (isTs) "video/mp2t" else "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(
+                                        Intent.EXTRA_SUBJECT,
+                                        "${ep.animeTitle} - Episode ${ep.episodeNumber}",
+                                    )
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, "Share Episode ${ep.episodeNumber}")
+                                )
+                            }
+                        },
                         onDeleteEpisode = { pendingDeleteEpisode = it },
                     )
                 }
@@ -201,6 +239,8 @@ private fun AnimeDownloadGroupCard(
     onPlayInMpv: (DownloadEpisodeEntity) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
+    onSaveToDevice: (DownloadEpisodeEntity) -> Unit,
+    onShareEpisode: (DownloadEpisodeEntity) -> Unit,
     onDeleteEpisode: (DownloadEpisodeEntity) -> Unit,
 ) {
     Card(
@@ -257,6 +297,8 @@ private fun AnimeDownloadGroupCard(
                     onPlayInMpv = { onPlayInMpv(ep) },
                     onPause = { onPause(ep.id) },
                     onResume = { onResume(ep.id) },
+                    onSaveToDevice = { onSaveToDevice(ep) },
+                    onShare = { onShareEpisode(ep) },
                     onDelete = { onDeleteEpisode(ep) },
                 )
             }
@@ -271,9 +313,12 @@ private fun DownloadEpisodeRow(
     onPlayInMpv: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onSaveToDevice: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val status = runCatching { DownloadStatus.valueOf(episode.status) }.getOrDefault(DownloadStatus.QUEUED)
+    var showMenu by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -326,23 +371,69 @@ private fun DownloadEpisodeRow(
                         IconButton(onClick = onPlayInApp) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "Play")
                         }
+                        Box {
+                            IconButton(onClick = { showMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Save to My Files") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Add, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onSaveToDevice()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Share, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onShare()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Delete, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onDelete()
+                                    },
+                                )
+                            }
+                        }
                     }
                     DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
                         IconButton(onClick = onPause) {
                             Icon(Icons.Rounded.Close, contentDescription = "Pause")
+                        }
+                        IconButton(onClick = onDelete) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = stringResource(R.string.downloads_delete_episode),
+                            )
                         }
                     }
                     DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
                         IconButton(onClick = onResume) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Resume")
                         }
+                        IconButton(onClick = onDelete) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = stringResource(R.string.downloads_delete_episode),
+                            )
+                        }
                     }
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = stringResource(R.string.downloads_delete_episode),
-                    )
                 }
             }
 

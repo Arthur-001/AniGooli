@@ -112,6 +112,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.PlayerView
 import com.anigooli.streaming.AudioTrack
 import com.anigooli.streaming.StreamSource
@@ -430,13 +433,37 @@ private fun PlayerScreen(
         playerErrorText = null
         if (state.isLocalFile) {
             val path = state.localVideoPath ?: return@LaunchedEffect
+            val localFile = File(path)
+            if (!localFile.exists() || localFile.length() == 0L) {
+                isBuffering = false
+                playerErrorText = "Downloaded video file not found"
+                return@LaunchedEffect
+            }
             val dataFactory = DefaultDataSource.Factory(context)
-            val finalSource = ProgressiveMediaSource.Factory(dataFactory)
-                .createMediaSource(MediaItem.fromUri(Uri.fromFile(File(path))))
+            val mediaUri = Uri.fromFile(localFile)
+            val finalSource = if (path.endsWith(".m3u8", ignoreCase = true)) {
+                HlsMediaSource.Factory(dataFactory)
+                    .createMediaSource(
+                        MediaItem.Builder()
+                            .setUri(mediaUri)
+                            .setMimeType(MimeTypes.APPLICATION_M3U8)
+                            .build()
+                    )
+            } else {
+                val extractorsFactory = DefaultExtractorsFactory()
+                    .setConstantBitrateSeekingEnabled(true)
+                    .setTsExtractorMode(TsExtractor.MODE_MULTI_PMT)
+                    .setTsExtractorFlags(
+                        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                    )
+                ProgressiveMediaSource.Factory(dataFactory, extractorsFactory)
+                    .createMediaSource(MediaItem.fromUri(mediaUri))
+            }
+            exoPlayer.playWhenReady = true
             exoPlayer.setMediaSource(finalSource)
             exoPlayer.prepare()
             if (state.targetSeekPositionMs > 0L) exoPlayer.seekTo(state.targetSeekPositionMs)
-            exoPlayer.playWhenReady = true
         } else {
             val source = state.selectedSource ?: return@LaunchedEffect
             val dataFactory = viewModel.preBufferManager.createDataSourceFactory(
