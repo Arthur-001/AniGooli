@@ -1,7 +1,7 @@
 package com.anigooli.streaming
 
 import android.content.Context
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import com.imashnake.animite.api.preferences.PreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -89,13 +89,13 @@ class ExtractorScriptManager @Inject constructor(
             runCatching {
                 syncRemoteExtractor()
             }.onFailure { err ->
-                Log.w(TAG, "Remote extractor sync skipped: ${err.message}")
+                AppLog.w(TAG, "Remote extractor sync skipped: ${err.message}")
             }
 
             runCatching {
                 syncUpstreamAniCliConfig()
             }.onFailure { err ->
-                Log.w(TAG, "Upstream ani-cli config sync skipped: ${err.message}")
+                AppLog.w(TAG, "Upstream ani-cli config sync skipped: ${err.message}")
             }
 
             preferencesRepository.setExtractorLastCheckedMs(now)

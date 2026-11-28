@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.anigooli.core.logging.AppLog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -358,7 +359,14 @@ private fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
+                val nowBuffering = playbackState == Player.STATE_BUFFERING
+                if (nowBuffering && !isBuffering) {
+                    AppLog.i(
+                        "PlayerActivity",
+                        "Buffering started at ${exoPlayer.currentPosition}ms (slot=${latestState.activeSlotKey})",
+                    )
+                }
+                isBuffering = nowBuffering
                 if (playbackState == Player.STATE_READY) {
                     playerErrorText = null
                     val d = exoPlayer.duration.coerceAtLeast(0L)
@@ -381,6 +389,12 @@ private fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                AppLog.e(
+                    "PlayerActivity",
+                    "Playback error [${error.errorCodeName}/${error.errorCode}] " +
+                        "(slot=${latestState.activeSlotKey}): ${error.message}",
+                    error,
+                )
                 val isNetworkErr = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||

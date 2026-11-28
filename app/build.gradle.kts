@@ -12,8 +12,8 @@ plugins {
 android {
     defaultConfig {
         applicationId = "com.anigooli.app"
-        versionCode = 33
-        versionName = "1.8.0"
+        versionCode = 34
+        versionName = "1.9.0"
     }
 
     val releaseStorePath = project.findProperty("storeFilePath")?.toString()?.takeIf { it.isNotBlank() }
@@ -72,6 +72,7 @@ dependencies {
     implementation(projects.api.anilist)
     implementation(projects.api.mal)
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
     implementation(projects.core.resource)
     implementation(projects.core.ui)
     implementation(projects.media)

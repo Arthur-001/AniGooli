@@ -42,6 +42,7 @@ include(
     ":api:preferences",
     ":app",
     ":banner",
+    ":core:logging",
     ":core:model",
     ":core:resource",
     ":core:ui",

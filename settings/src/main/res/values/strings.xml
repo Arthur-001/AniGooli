@@ -50,5 +50,14 @@
 
     <string name="streaming_playback">Streaming &amp; Playback</string>
     <string name="release_notifications">Release Notifications</string>
+    <string name="debugging_logs">Debugging Logs</string>
+    <string name="debugging_logs_enable">Enable debugging logs</string>
+    <string name="debugging_logs_desc">Records critical events, API errors, buffering, and crashes locally (max 10 MB + 1 backup). Auth tokens and cookies are redacted.</string>
+    <string name="debugging_logs_download">Download</string>
+    <string name="debugging_logs_share">Share</string>
+    <string name="debugging_logs_clear">Clear</string>
+    <string name="debugging_logs_clear_title">Clear debugging logs?</string>
+    <string name="debugging_logs_clear_body">This will permanently delete the current log file and any previous backup log.</string>
+    <string name="cancel">Cancel</string>
     <string name="open_social">Community &amp; Social Feed</string>
 </resources>

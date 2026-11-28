@@ -7,15 +7,22 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.util.DebugLogger
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.AppLogger
+import com.anigooli.core.logging.CrashHandler
 import com.anigooli.notifications.ReleaseScheduler
 import com.anigooli.streaming.StreamingRepository
+import com.imashnake.animite.api.preferences.PreferencesRepository
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Provider
+
+private const val TAG = "AnimiteApplication"
 
 @HiltAndroidApp
 class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
@@ -24,12 +31,20 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
     lateinit var workerFactory: HiltWorkerFactory
 
     @Inject
+    lateinit var appLogger: AppLogger
+
+    @Inject
+    lateinit var preferencesRepositoryProvider: Provider<PreferencesRepository>
+
+    @Inject
     lateinit var streamingRepositoryProvider: Provider<StreamingRepository>
 
     @Inject
     lateinit var releaseSchedulerProvider: Provider<ReleaseScheduler>
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + AppLog.coroutineExceptionHandler(TAG)
+    )
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -38,9 +53,22 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
 
     override fun onCreate() {
         super.onCreate()
+        appLogger.initialize(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        CrashHandler.install()
+        AppLog.i(TAG, "App started: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+
+        appScope.launch {
+            preferencesRepositoryProvider.get().debuggingLogsEnabled
+                .filterNotNull()
+                .collect { enabled ->
+                    appLogger.isEnabled = enabled
+                }
+        }
         appScope.launch {
             runCatching { streamingRepositoryProvider.get().refreshExtractor(force = false) }
+                .onFailure { AppLog.w(TAG, "Startup extractor refresh failed: ${it.message}", it) }
             runCatching { releaseSchedulerProvider.get().syncSchedule() }
+                .onFailure { AppLog.w(TAG, "Startup release schedule sync failed: ${it.message}", it) }
         }
     }
 

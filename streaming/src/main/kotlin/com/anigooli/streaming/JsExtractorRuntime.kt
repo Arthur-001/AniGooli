@@ -1,7 +1,7 @@
 package com.anigooli.streaming
 
 import android.content.Context
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import androidx.concurrent.futures.await
 import androidx.javascriptengine.JavaScriptSandbox
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -141,7 +141,7 @@ class JsExtractorRuntime @Inject constructor(
                 }
             }
         }.getOrElse { err ->
-            Log.w(TAG, "JavaScriptSandbox execution fallback triggered: ${err.message}")
+            AppLog.w(TAG, "JavaScriptSandbox execution fallback triggered: ${err.message}")
             fallback()
         }
     }

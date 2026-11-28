@@ -1,11 +1,11 @@
 package com.imashnake.animite.api.anilist
 
+import com.anigooli.core.logging.AppLog
 import com.apollographql.apollo.ApolloClient
 import com.apollographql.apollo.api.http.HttpRequest
 import com.apollographql.apollo.api.http.HttpResponse
 import com.apollographql.apollo.network.http.HttpInterceptor
 import com.apollographql.apollo.network.http.HttpInterceptorChain
-import com.apollographql.apollo.network.http.LoggingInterceptor
 import com.apollographql.cache.normalized.memory.MemoryCacheFactory
 import com.apollographql.cache.normalized.sql.SqlNormalizedCacheFactory
 import com.imashnake.animite.api.anilist.cache.Cache.cache
@@ -43,6 +43,26 @@ private val aniListRefererInterceptor = object : HttpInterceptor {
     }
 }
 
+private val aniListLoggingInterceptor = object : HttpInterceptor {
+    override suspend fun intercept(
+        request: HttpRequest,
+        chain: HttpInterceptorChain
+    ): HttpResponse {
+        val opName = request.headers.firstOrNull { it.name.equals("X-APOLLO-OPERATION-NAME", ignoreCase = true) }
+            ?.value ?: "GraphQL"
+        return try {
+            val response = chain.proceed(request)
+            if (response.statusCode !in 200..299) {
+                AppLog.e("AniListApi", "HTTP ${response.statusCode} for $opName")
+            }
+            response
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            AppLog.e("AniListApi", "Request failed for $opName: ${e.message}", e)
+            throw e
+        }
+    }
+}
+
 /**
  * Creates an [ApolloClient] configured to access AniList APIs.
  */
@@ -52,7 +72,7 @@ fun createApolloHttpClient(): ApolloClient {
         .dispatcher(Dispatchers.IO)
         .serverUrl(BaseUrl)
         .addHttpInterceptor(aniListRefererInterceptor)
-        .addHttpInterceptor(LoggingInterceptor(LoggingInterceptor.Level.BODY))
+        .addHttpInterceptor(aniListLoggingInterceptor)
         .cache(cacheFactory)
         .build()
 }
@@ -84,7 +104,7 @@ fun createAuthenticatedApolloHttpClient(
         .serverUrl(BaseUrl)
         .addHttpInterceptor(httpInterceptor)
         .addHttpInterceptor(aniListRefererInterceptor)
-        .addHttpInterceptor(LoggingInterceptor(LoggingInterceptor.Level.BODY))
+        .addHttpInterceptor(aniListLoggingInterceptor)
         .cache(cacheFactory)
         .build()
 }

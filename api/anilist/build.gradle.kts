@@ -21,6 +21,7 @@ kotlin {
 
 dependencies {
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
 
     // Apollo Kotlin
     api(libs.apollo.runtime)

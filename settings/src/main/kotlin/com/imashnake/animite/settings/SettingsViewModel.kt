@@ -1,7 +1,12 @@
 package com.imashnake.animite.settings
 
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.AppLogger
 import com.anigooli.downloads.PreBufferManager
 import com.anigooli.notifications.ReleaseScheduler
 import com.anigooli.streaming.ExtractorStatus
@@ -40,6 +45,7 @@ class SettingsViewModel @Inject constructor(
     private val preBufferManager: PreBufferManager,
     private val releaseScheduler: ReleaseScheduler,
     private val appUpdateChecker: AppUpdateChecker,
+    private val appLogger: AppLogger,
 ) : ViewModel() {
 
     val isLoggedIn = preferencesRepository
@@ -55,6 +61,8 @@ class SettingsViewModel @Inject constructor(
     val language = preferencesRepository.language.filterNotNull()
     val listSize = preferencesRepository.listSize.filterNotNull()
     val isDevOptionsEnabled = preferencesRepository.isDevOptionsEnabled.filterNotNull()
+    val debuggingLogsEnabled = preferencesRepository.debuggingLogsEnabled.filterNotNull()
+    val logStats = appLogger.stats
     val dayHour = preferencesRepository.dayHour
     val animeList = preferencesRepository.animeListsIndices.map { indices ->
         indices?.map {
@@ -335,5 +343,62 @@ class SettingsViewModel @Inject constructor(
     /** Dismisses the in-app update notification dialog. */
     fun dismissAppUpdateDialog() {
         _availableAppUpdate.value = null
+    }
+
+    /** Enables or pauses non-fatal debugging logs. */
+    fun setDebuggingLogsEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        appLogger.isEnabled = enabled
+        preferencesRepository.setDebuggingLogsEnabled(enabled)
+    }
+
+    /** Refreshes the displayed log file size stats. */
+    fun refreshLogStats() = viewModelScope.launch(Dispatchers.IO) {
+        appLogger.getLogStats()
+    }
+
+    /** Saves a single merged log file into Downloads/AniGooli/. */
+    fun downloadLogs(context: Context, onResult: (Result<String>) -> Unit) =
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = appLogger.saveMergedLogToDownloads(context)
+            result.onFailure { AppLog.e("SettingsViewModel", "Failed to download logs: ${it.message}", it) }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+
+    /** Exports a single merged log file and launches the Android Sharesheet via FileProvider. */
+    fun shareLogs(context: Context, onError: (Throwable) -> Unit) =
+        viewModelScope.launch(Dispatchers.IO) {
+            appLogger.exportMergedLogToCache(context)
+                .onSuccess { file ->
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file,
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "AniGooli Debugging Logs")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Debugging Logs"))
+                    }
+                }
+                .onFailure { err ->
+                    AppLog.e("SettingsViewModel", "Failed to share logs: ${err.message}", err)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        onError(err)
+                    }
+                }
+        }
+
+    /** Permanently deletes current and archive log files. */
+    fun clearLogs(onDone: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        appLogger.clearLogs()
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            onDone()
+        }
     }
 }

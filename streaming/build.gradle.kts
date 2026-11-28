@@ -22,6 +22,7 @@ kotlin {
 
 dependencies {
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.javascriptengine)

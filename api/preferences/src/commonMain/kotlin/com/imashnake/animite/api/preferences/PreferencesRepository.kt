@@ -493,6 +493,17 @@ class PreferencesRepository internal constructor(
     suspend fun setSubtitleBackgroundOpacity(opacity: Float) {
         dataStore.setValue(subtitleBackgroundOpacityKey, opacity.coerceIn(0f, 1f))
     }
+
+    private val debuggingLogsEnabledKey = booleanPreferencesKey("debugging_logs_enabled")
+    /** Whether non-fatal debugging logs are enabled (default true). */
+    val debuggingLogsEnabled = dataStore.getValue(
+        debuggingLogsEnabledKey,
+        true,
+    )
+    /** Persists whether debugging logs are enabled. */
+    suspend fun setDebuggingLogsEnabled(enabled: Boolean) {
+        dataStore.setValue(debuggingLogsEnabledKey, enabled)
+    }
     // endregion
 
     // endregion

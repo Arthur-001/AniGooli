@@ -1,5 +1,6 @@
 package com.imashnake.animite.explore.searchbar
 
+import com.anigooli.core.logging.AppLog
 import com.anigooli.streaming.Hanime1Parser
 import com.anigooli.streaming.HentaiStreamParser
 import com.anigooli.streaming.HentaimamaParser
@@ -246,7 +247,8 @@ class ProviderSearchHelper internal constructor(
                 if (fetched == null) failed = true
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+            } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+                AppLog.e("ProviderSearch", "AniList anime search failed for '$trimmed': ${e.message}", e)
                 failed = true
             }
             publishUpdate(newAnilistPage = fetched, hasAnilist = true, anilistError = failed)
@@ -605,7 +607,8 @@ class ProviderSearchHelper internal constructor(
             block()
         } catch (ce: CancellationException) {
             throw ce
-        } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            AppLog.w("ProviderSearch", "Provider/fallback search error: ${e.message}", e)
             emptyList()
         }
     }.orEmpty()

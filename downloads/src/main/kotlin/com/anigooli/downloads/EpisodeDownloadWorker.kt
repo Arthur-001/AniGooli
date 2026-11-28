@@ -9,7 +9,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -109,7 +109,7 @@ class EpisodeDownloadWorker @AssistedInject constructor(
                 downloadDao.updateStatus(episodeId, DownloadStatus.PAUSED.name, null)
                 Result.success()
             } else {
-                Log.e(TAG, "Download failed for $episodeId: ${err.message}", err)
+                AppLog.e(TAG, "Download failed for $episodeId: ${err.message}", err)
                 downloadDao.updateStatus(episodeId, DownloadStatus.FAILED.name, err.message ?: "Download error")
                 Result.failure()
             }

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -28,9 +30,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -362,6 +369,119 @@ internal fun AniGooliSettingsSections(
                 }
             }
         }
+    }
+
+    // Debugging Logs section
+    val debuggingLogsEnabled by viewModel.debuggingLogsEnabled.collectAsState(initial = true)
+    val logStats by viewModel.logStats.collectAsState()
+    var showClearLogsDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshLogStats()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(LocalPaddings.current.large),
+        color = cardColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.debugging_logs),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            Text(
+                text = stringResource(R.string.debugging_logs_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            NotificationCategoryRow(
+                label = stringResource(R.string.debugging_logs_enable),
+                checked = debuggingLogsEnabled,
+                onCheckedChange = viewModel::setDebuggingLogsEnabled,
+            )
+
+            val currentMb = String.format(Locale.US, "%.2f", logStats.currentBytes / BYTES_PER_MB)
+            val archiveText = if (logStats.hasArchive) {
+                val archiveMb = String.format(Locale.US, "%.2f", logStats.archiveBytes / BYTES_PER_MB)
+                " (+ $archiveMb MB older backup)"
+            } else {
+                ""
+            }
+            Text(
+                text = "Current log: $currentMb MB / 10 MB$archiveText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        viewModel.downloadLogs(context) { result ->
+                            val msg = result.fold(
+                                onSuccess = { path -> "Saved to $path" },
+                                onFailure = { err -> "Download failed: ${err.message}" },
+                            )
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.debugging_logs_download))
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        viewModel.shareLogs(context) { err ->
+                            Toast.makeText(
+                                context,
+                                "Share failed: ${err.message}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.debugging_logs_share))
+                }
+
+                OutlinedButton(onClick = { showClearLogsDialog = true }) {
+                    Text(stringResource(R.string.debugging_logs_clear))
+                }
+            }
+        }
+    }
+
+    if (showClearLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsDialog = false },
+            title = { Text(stringResource(R.string.debugging_logs_clear_title)) },
+            text = { Text(stringResource(R.string.debugging_logs_clear_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLogsDialog = false
+                        viewModel.clearLogs {
+                            Toast.makeText(context, "Debugging logs cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.debugging_logs_clear))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     // Social shortcut (since Library replaced Social in the 5-tab bottom bar)

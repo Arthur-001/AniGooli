@@ -32,6 +32,7 @@ tasks.withType<KotlinCompile>().configureEach {
 
 dependencies {
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
     implementation(projects.downloads)
     implementation(projects.library)
     implementation(projects.streaming)

@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.RoundedCorner
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +60,7 @@ import com.anigooli.library.ConflictResolutionScreen
 import com.anigooli.library.GenreManagerScreen
 import com.anigooli.library.LibraryScreen
 import com.anigooli.notifications.ReleaseNotificationHelper
+import com.anigooli.core.logging.AppLog
 import com.imashnake.animite.anime.AnimeScreen
 import com.imashnake.animite.core.ui.Density
 import com.imashnake.animite.core.ui.LocalPaddings
@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     fontFamilyResolver.preload(manropeFontFamily)
                 } catch (e: Exception) {
-                    Log.e(TAG, "onCreate: Failed to load font: ${e.cause}: ${e.message}")
+                    AppLog.e(TAG, "onCreate: Failed to load font: ${e.cause}: ${e.message}", e)
                 }
                 showSplashScreen = false
             }

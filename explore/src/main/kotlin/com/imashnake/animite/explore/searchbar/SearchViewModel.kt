@@ -3,6 +3,7 @@ package com.imashnake.animite.explore.searchbar
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anigooli.core.logging.AppLog
 import com.imashnake.animite.api.anilist.AnilistSearchRepository
 import com.imashnake.animite.api.anilist.sanitize.media.Media
 import com.imashnake.animite.api.anilist.sanitize.media.Page
@@ -134,6 +135,7 @@ class SearchViewModel @Inject constructor(
             return@flow
         }
         emit(SearchProgress(results = persistentListOf(), isSearching = true))
+        AppLog.i("SearchViewModel", "Search started: type=${mediaType.name}, query='$query'")
         var hasError = false
         val anilistList = withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) {
             try {
@@ -146,7 +148,8 @@ class SearchViewModel @Inject constructor(
                 ).firstOrNull()?.getOrNull()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (@Suppress("TooGenericExceptionCaught") _: Throwable) {
+            } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+                AppLog.e("SearchViewModel", "Non-anime search failed for '$query': ${e.message}", e)
                 hasError = true
                 null
             }

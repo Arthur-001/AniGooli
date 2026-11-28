@@ -3,7 +3,7 @@ package com.anigooli.downloads
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import androidx.media3.common.C
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
@@ -637,7 +637,7 @@ class PreBufferManager @Inject constructor(
                             prefetchMp4(slotKey, source, capBytes)
                         }
                     }.onFailure { err ->
-                        Log.d(TAG, "RAM pre-buffer ended for $slotKey: ${err.message}")
+                        AppLog.w(TAG, "RAM pre-buffer ended for $slotKey: ${err.message}", err)
                     }
                 }
             }

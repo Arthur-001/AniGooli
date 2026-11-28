@@ -1,7 +1,7 @@
 package com.anigooli.notifications
 
 import android.content.Context
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -131,7 +131,7 @@ class ReleaseCheckWorker @AssistedInject constructor(
                     }
                 }
             }.onFailure { err ->
-                Log.w(TAG, "Batch release check skipped: ${err.message}")
+                AppLog.w(TAG, "Batch release check skipped: ${err.message}")
             }
         }
         Result.success()
