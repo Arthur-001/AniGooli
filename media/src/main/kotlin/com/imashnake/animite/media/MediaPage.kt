@@ -75,6 +75,9 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -216,6 +219,8 @@ fun MediaPage(
     val lastWatchedEpisode by viewModel.lastWatchedEpisode.collectAsState()
     val watchedEpisodes by viewModel.watchedEpisodes.collectAsState()
     val downloadsByEpisode by viewModel.downloadsByEpisode.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val pullToRefreshState = rememberPullToRefreshState()
 
     var showDetailsSheet by remember { mutableStateOf(false) }
     val detailsSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
@@ -248,6 +253,21 @@ fun MediaPage(
             modifier = Modifier.background(MaterialTheme.colorScheme.background)
         ) {
             with(sharedTransitionScope) {
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = viewModel::refresh,
+                    state = pullToRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = isRefreshing,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = insetPaddingValues.calculateTopPadding()),
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 Box(
                     Modifier
                         .sharedBounds(
@@ -575,6 +595,7 @@ fun MediaPage(
                                 top = LocalPaddings.current.small
                             )
                     )
+                }
                 }
 
                 AnimatedVisibility(

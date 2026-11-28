@@ -464,7 +464,7 @@ class AnilistMediaRepository(
     ): Flow<Result<MediaList>> = flow {
         val nowSeconds = (System.currentTimeMillis() / MILLIS_PER_SECOND).toInt()
         val targetPerPage = filterStrategy.perPage.coerceAtLeast(1)
-        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.NetworkFirst
+        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.CacheFirst
         val uniqueItems = LinkedHashMap<Int, Media.Small>()
         var apiPage = filterStrategy.page.coerceAtLeast(1)
         val maxPages = apiPage + MAX_HOME_LATEST_EPISODES_API_PAGES - 1
@@ -573,7 +573,7 @@ class AnilistMediaRepository(
         nowMs: Long,
     ): List<LatestEpisodeEntry> {
         val nowSeconds = (nowMs / MILLIS_PER_SECOND).toInt()
-        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.NetworkFirst
+        val fetchPolicy = if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.CacheFirst
         val seenIds = LinkedHashSet<Int>()
         val collected = mutableListOf<LatestEpisodeEntry>()
         var fetchCompletedCleanly = true
@@ -653,6 +653,7 @@ class AnilistMediaRepository(
         mediaType: MediaType,
         perPage: Int = 10,
         language: Media.Language = Media.Language.ENGLISH,
+        useNetwork: Boolean = false,
     ): Flow<Result<Media>> {
         return apolloClient.query(
             MediaQuery(
@@ -661,7 +662,7 @@ class AnilistMediaRepository(
                 perPage = Optional.presentIfNotNull(perPage)
             )
         )
-        .fetchPolicy(FetchPolicy.CacheFirst)
+        .fetchPolicy(if (useNetwork) FetchPolicy.NetworkOnly else FetchPolicy.CacheFirst)
         .toFlow()
         .filter { it.exception == null }
         .asResult { Media(it.media!!, language) }

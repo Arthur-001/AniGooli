@@ -16,8 +16,12 @@ import com.anigooli.streaming.AudioTrack
 import com.anigooli.streaming.CensorshipVersion
 import com.anigooli.streaming.EpisodePlayerNavigator
 import com.anigooli.streaming.EpisodeStreamBundle
+import com.anigooli.streaming.Hanime1Parser
+import com.anigooli.streaming.HentaiStreamParser
+import com.anigooli.streaming.HentaimamaParser
 import com.anigooli.streaming.JikanAnimeInfo
 import com.anigooli.streaming.JikanMetadataClient
+import com.anigooli.streaming.ProviderAnimeDetails
 import com.anigooli.streaming.QualitySelector
 import com.anigooli.streaming.ResolvedAnimeVersions
 import com.anigooli.streaming.StreamingRepository
@@ -38,6 +42,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -105,9 +111,13 @@ class MediaPageViewModel @Inject constructor(
 ) : ViewModel() {
     private val navArgs = savedStateHandle.toRoute<MediaPage>()
     private val parsedMediaType = MediaType.safeValueOf(navArgs.mediaType)
-    private val refreshTrigger = MutableSharedFlow<Unit>()
+    private val refreshTrigger = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     private val loadedJikanEpisodePages = HashSet<Int>()
     private var resolvedMalId: Int? = navArgs.malId?.takeIf { it > 0 }
+    private val _isRefreshing = MutableStateFlow(false)
+
+    /** True while a manual pull-to-refresh is fetching fresh metadata and streaming episodes. */
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     /** Navigation source tag for shared element transitions. */
     val source = savedStateHandle.getStateFlow(Constants.SOURCE, navArgs.source)
@@ -172,32 +182,63 @@ class MediaPageViewModel @Inject constructor(
             .map { list -> list.associateBy { it.episodeNumber } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
-    /** Detailed media resource from AniList, or Jikan fallback for provider-only entries. */
+    /** Detailed media resource from AniList, or Jikan + provider fallback for provider-only entries. */
     val media = combine(
         combine(
-            flow = refreshTrigger.onStart { emit(Unit) },
+            flow = refreshTrigger.onStart { emit(false) },
             flow2 = preferencesRepository.language.filterNotNull(),
             flow3 = preferencesRepository.listSize.filterNotNull(),
             transform = ::Triple,
-        ).flatMapLatest { (_, language, listSize) ->
+        ).flatMapLatest { (forceRefresh, language, listSize) ->
             if (navArgs.id > 0) {
                 mediaRepository.fetchMedia(
                     id = navArgs.id,
                     mediaType = parsedMediaType,
                     perPage = listSize,
                     language = Media.Language.safeValueOf(language),
+                    useNetwork = forceRefresh,
                 ).asResource()
             } else {
                 flow {
-                    emit(Resource.loading())
-                    val jikanInfo = navArgs.malId?.takeIf { it > 0 }?.let { jikanMetadataClient.fetchByMalId(it) }
-                        ?: navArgs.fallbackTitle?.let { q -> jikanMetadataClient.searchAnime(q, limit = 1).firstOrNull() }
-                    jikanInfo?.malId?.takeIf { it > 0 }?.let { resolvedMalId = it }
                     val savedCover = navArgs.fallbackCoverImage
                         ?: libraryRepository.observeAllAnime().firstOrNull()
                             ?.firstOrNull { it.anime.anilistId == navArgs.id }
                             ?.anime?.coverUrl
-                    emit(Resource.success(buildFallbackMedia(jikanInfo, savedCover)))
+                    // Immediately show cover image & title from search args without blocking on network.
+                    emit(
+                        Resource.success(
+                            buildFallbackMedia(
+                                jikan = null,
+                                providerDetails = null,
+                                fallbackCoverImage = savedCover,
+                            )
+                        )
+                    )
+                    val (jikanInfo, providerDetails) = coroutineScope {
+                        val jikanDeferred = async {
+                            navArgs.malId?.takeIf { it > 0 }?.let {
+                                jikanMetadataClient.fetchByMalId(it, forceRefresh = forceRefresh)
+                            } ?: navArgs.fallbackTitle?.let { q ->
+                                jikanMetadataClient.searchAnime(q, limit = 1, forceRefresh = forceRefresh).firstOrNull()
+                            }
+                        }
+                        val providerDeferred = async {
+                            navArgs.providerId?.let { pid ->
+                                streamingRepository.fetchProviderDetails(pid, forceRefresh = forceRefresh)
+                            }
+                        }
+                        jikanDeferred.await() to providerDeferred.await()
+                    }
+                    jikanInfo?.malId?.takeIf { it > 0 }?.let { resolvedMalId = it }
+                    emit(
+                        Resource.success(
+                            buildFallbackMedia(
+                                jikan = jikanInfo,
+                                providerDetails = providerDetails,
+                                fallbackCoverImage = savedCover,
+                            )
+                        )
+                    )
                 }
             }
         },
@@ -297,7 +338,24 @@ class MediaPageViewModel @Inject constructor(
     fun retryStreamingLookup() {
         val loaded = media.value.data ?: return
         viewModelScope.launch {
-            loadStreamingEpisodes(loaded)
+            loadStreamingEpisodes(loaded, forceRefresh = true)
+        }
+    }
+
+    /** Forcefully refreshes media metadata and streaming episodes from the network on pull-to-refresh. */
+    fun refresh() {
+        if (_isRefreshing.value) return
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            try {
+                refreshTrigger.emit(true)
+                val loaded = media.value.data
+                if (isAnime && loaded != null) {
+                    loadStreamingEpisodes(loaded, forceRefresh = true)
+                }
+            } finally {
+                _isRefreshing.value = false
+            }
         }
     }
 
@@ -632,7 +690,7 @@ class MediaPageViewModel @Inject constructor(
         _streamingState.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
-    private suspend fun loadStreamingEpisodes(loadedMedia: Media) {
+    private suspend fun loadStreamingEpisodes(loadedMedia: Media, forceRefresh: Boolean = false) {
         val initialTitles = buildMap {
             loadedMedia.streamingEpisodes.forEach { ep ->
                 val num = ep.number?.trim()
@@ -659,6 +717,7 @@ class MediaPageViewModel @Inject constructor(
             anilistId = loadedMedia.id,
             candidateTitles = titles,
             explicitProviderId = navArgs.providerId,
+            forceRefresh = forceRefresh,
         )
         val versions = versionsRes.getOrElse { err ->
             _streamingState.update {
@@ -673,7 +732,10 @@ class MediaPageViewModel @Inject constructor(
         val preferredVersion = CensorshipVersion.safeValueOf(effectivePrefs.censorshipVersion)
         val selectedProvider = versions.providerFor(preferredVersion)
 
-        val episodesRes = streamingRepository.fetchEpisodesByTrack(selectedProvider.providerId)
+        val episodesRes = streamingRepository.fetchEpisodesByTrack(
+            providerId = selectedProvider.providerId,
+            forceRefresh = forceRefresh,
+        )
         episodesRes.onSuccess { epData ->
             _streamingState.update {
                 it.copy(
@@ -700,38 +762,64 @@ class MediaPageViewModel @Inject constructor(
         }
     }
 
-    private fun buildFallbackMedia(jikan: JikanAnimeInfo?, fallbackCoverImage: String? = null): Media {
-        val displayTitle = jikan?.titleEnglish ?: jikan?.title ?: navArgs.fallbackTitle ?: "Anime"
-        val resolvedCover = fallbackCoverImage ?: jikan?.coverImageUrl
+    private fun buildFallbackMedia(
+        jikan: JikanAnimeInfo?,
+        providerDetails: ProviderAnimeDetails? = null,
+        fallbackCoverImage: String? = null,
+    ): Media {
+        val displayTitle = jikan?.titleEnglish
+            ?: jikan?.title
+            ?: providerDetails?.title
+            ?: navArgs.fallbackTitle
+            ?: "Anime"
+        val resolvedCover = fallbackCoverImage ?: jikan?.coverImageUrl ?: providerDetails?.coverImage
+        val resolvedYear = jikan?.year ?: providerDetails?.year
         val format = jikan?.type?.let { Media.Format.safeValueOf(it.uppercase()) }
         val infoList = buildList {
             format?.let { add(Media.Info.Format(it)) }
             jikan?.episodes?.let { add(Media.Info.Item(Media.InfoItem.EPISODES, it.toString())) }
         }.toImmutableList()
+        val isAdultProvider = navArgs.providerId?.let { pid ->
+            HentaiStreamParser.isHentaiStreamProviderId(pid) ||
+                HentaimamaParser.isHentaimamaProviderId(pid) ||
+                Hanime1Parser.isHanime1ProviderId(pid)
+        } == true
+        val mergedGenres = buildList {
+            addAll(jikan?.genres.orEmpty())
+            addAll(providerDetails?.genres.orEmpty())
+            if (isEmpty() && isAdultProvider) {
+                add("Hentai")
+            }
+        }.distinctBy { it.lowercase() }.toImmutableList()
+        val resolvedDescription = jikan?.synopsis?.takeIf { it.isNotBlank() }
+            ?: providerDetails?.description.orEmpty()
         return Media(
             id = navArgs.id,
             bannerImage = resolvedCover,
             coverImage = resolvedCover,
             color = "#00000000",
             title = displayTitle,
-            englishTitle = jikan?.titleEnglish ?: navArgs.fallbackTitle,
-            romajiTitle = jikan?.title ?: navArgs.fallbackTitle,
+            englishTitle = jikan?.titleEnglish ?: providerDetails?.title ?: navArgs.fallbackTitle,
+            romajiTitle = jikan?.title ?: providerDetails?.title ?: navArgs.fallbackTitle,
             nativeTitle = jikan?.titleJapanese,
             mediaFormat = format,
             totalEpisodes = jikan?.episodes,
-            startYear = jikan?.year,
+            startYear = resolvedYear,
             startMonth = null,
             startDay = null,
-            otherTitles = listOfNotNull(jikan?.title, jikan?.titleEnglish, jikan?.titleJapanese)
-                .distinct()
-                .toImmutableList(),
-            description = jikan?.synopsis.orEmpty(),
+            otherTitles = listOfNotNull(
+                jikan?.title,
+                jikan?.titleEnglish,
+                jikan?.titleJapanese,
+                providerDetails?.title,
+            ).distinct().toImmutableList(),
+            description = resolvedDescription,
             nextAiring = null,
             info = infoList,
-            year = jikan?.year?.toString(),
+            year = resolvedYear?.toString(),
             season = null,
             rankings = persistentListOf(),
-            genres = jikan?.genres.orEmpty().toImmutableList(),
+            genres = mergedGenres,
             characters = persistentListOf(),
             staff = persistentListOf(),
             trailer = null,

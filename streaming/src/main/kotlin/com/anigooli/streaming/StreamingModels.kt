@@ -120,6 +120,21 @@ data class ProviderAnime(
     val seasonYear: Int? = null,
 )
 
+/** Rich metadata parsed from an adult or streaming provider detail/watch page. */
+@Serializable
+data class ProviderAnimeDetails(
+    /** Optional title parsed from the provider page. */
+    val title: String? = null,
+    /** Optional synopsis or description text. */
+    val description: String? = null,
+    /** Parsed genre or tag labels. */
+    val genres: List<String> = emptyList(),
+    /** Optional cover/poster image URL. */
+    val coverImage: String? = null,
+    /** Optional release year (e.g. 2022). */
+    val year: Int? = null,
+)
+
 /** A concrete playable/downloadable video source for a single resolution. */
 @Serializable
 data class StreamSource(

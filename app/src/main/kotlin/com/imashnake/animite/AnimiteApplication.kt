@@ -6,6 +6,10 @@ import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.util.DebugLogger
 import com.anigooli.core.logging.AppLog
 import com.anigooli.core.logging.AppLogger
@@ -23,6 +27,8 @@ import javax.inject.Inject
 import javax.inject.Provider
 
 private const val TAG = "AnimiteApplication"
+private const val IMAGE_MEMORY_CACHE_PERCENT = 0.25
+private const val IMAGE_DISK_CACHE_MAX_BYTES = 200L * 1024L * 1024L
 
 @HiltAndroidApp
 class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
@@ -74,6 +80,19 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(this)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(this, IMAGE_MEMORY_CACHE_PERCENT)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_image_cache"))
+                    .maxSizeBytes(IMAGE_DISK_CACHE_MAX_BYTES)
+                    .build()
+            }
             .logger(DebugLogger())
             .build()
     }

@@ -33,6 +33,9 @@ class StreamingRepository @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
 ) {
     private val providerTitlesCache = ConcurrentHashMap<String, List<String>>()
+    private val resolvedVersionsCache = ConcurrentHashMap<String, ResolvedAnimeVersions>()
+    private val episodesCache = ConcurrentHashMap<String, ProviderEpisodes>()
+    private val providerDetailsCache = ConcurrentHashMap<String, ProviderAnimeDetails>()
 
     /** Refreshes the remote extractor script and upstream `ani-cli` config. */
     suspend fun refreshExtractor(force: Boolean = false): ExtractorStatus {
@@ -145,6 +148,50 @@ class StreamingRepository @Inject constructor(
     }.orEmpty()
 
     /**
+     * Fetches and caches rich metadata (description, genres, cover, year) directly from
+     * an adult provider's detail/watch page when available.
+     */
+    suspend fun fetchProviderDetails(
+        providerId: String,
+        forceRefresh: Boolean = false,
+    ): ProviderAnimeDetails? = withContext(Dispatchers.IO) {
+        if (providerId.isBlank()) return@withContext null
+        if (!forceRefresh) {
+            providerDetailsCache[providerId]?.let { return@withContext it }
+        }
+        val details = runCatching {
+            when {
+                HentaiStreamParser.isHentaiStreamProviderId(providerId) -> {
+                    val slug = HentaiStreamParser.extractSlug(providerId)
+                    val url = "${HentaiStreamParser.BASE_URL}/video/$slug/"
+                    val headers = mapOf("User-Agent" to HentaiStreamParser.USER_AGENT)
+                    val resp = httpClient.get(url, headers, allowCloudflareBypass = false)
+                    HentaiStreamParser.parseAnimeDetails(resp.body)
+                }
+                HentaimamaParser.isHentaimamaProviderId(providerId) -> {
+                    val slug = HentaimamaParser.extractSlug(providerId)
+                    val url = "${HentaimamaParser.BASE_URL}/tvshows/$slug/"
+                    val headers = mapOf("User-Agent" to HentaimamaParser.USER_AGENT)
+                    val resp = httpClient.get(url, headers, allowCloudflareBypass = false)
+                    HentaimamaParser.parseAnimeDetails(resp.body)
+                }
+                Hanime1Parser.isHanime1ProviderId(providerId) -> {
+                    val videoId = Hanime1Parser.extractVideoId(providerId)
+                    val url = "${Hanime1Parser.BASE_URL}/watch?v=$videoId"
+                    val headers = mapOf("User-Agent" to Hanime1Parser.USER_AGENT)
+                    val resp = httpClient.get(url, headers, allowCloudflareBypass = false)
+                    Hanime1Parser.parseAnimeDetails(resp.body)
+                }
+                else -> null
+            }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        if (details != null) {
+            providerDetailsCache[providerId] = details
+        }
+        details ?: providerDetailsCache[providerId]
+    }
+
+    /**
      * Resolves both uncensored and censored provider entries for an anime when available,
      * prioritizing the uncensored release as [ResolvedAnimeVersions.defaultProvider].
      */
@@ -152,14 +199,45 @@ class StreamingRepository @Inject constructor(
         anilistId: Int,
         candidateTitles: List<String>,
         explicitProviderId: String? = null,
+        forceRefresh: Boolean = false,
     ): Result<ResolvedAnimeVersions> = withContext(Dispatchers.IO) {
         runCatching {
-            scriptManager.refreshIfNeeded(force = false)
             val cleanedTitles = candidateTitles
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
             val primaryTitle = cleanedTitles.firstOrNull()
+            val cacheKey = explicitProviderId?.takeIf { it.isNotBlank() }
+                ?: if (anilistId > 0) "al:$anilistId" else primaryTitle?.lowercase()
+
+            if (!forceRefresh && cacheKey != null) {
+                resolvedVersionsCache[cacheKey]?.let { return@runCatching it }
+            }
+
+            val isDirectAdultProvider = explicitProviderId != null && (
+                HentaiStreamParser.isHentaiStreamProviderId(explicitProviderId) ||
+                    HentaimamaParser.isHentaimamaProviderId(explicitProviderId) ||
+                    Hanime1Parser.isHanime1ProviderId(explicitProviderId)
+                )
+            if (isDirectAdultProvider && explicitProviderId != null) {
+                if (cleanedTitles.isNotEmpty()) {
+                    providerTitlesCache[explicitProviderId] = cleanedTitles
+                }
+                val directProvider = ProviderAnime(
+                    providerId = explicitProviderId,
+                    anilistId = anilistId.takeIf { it > 0 },
+                    title = primaryTitle ?: explicitProviderId,
+                )
+                val resolved = ResolvedAnimeVersions(
+                    uncensored = directProvider,
+                    censored = null,
+                    defaultProvider = directProvider,
+                )
+                if (cacheKey != null) resolvedVersionsCache[cacheKey] = resolved
+                return@runCatching resolved
+            }
+
+            scriptManager.refreshIfNeeded(force = false)
             val queries = buildList {
                 addAll(cleanedTitles)
                 if (primaryTitle != null && !primaryTitle.contains("uncensored", ignoreCase = true)) {
@@ -271,11 +349,15 @@ class StreamingRepository @Inject constructor(
                 ?: candidatePool.firstOrNull()
                 ?: throw IOException("Anime not found on streaming provider")
 
-            ResolvedAnimeVersions(
+            val resolved = ResolvedAnimeVersions(
                 uncensored = uncensored,
                 censored = censored,
                 defaultProvider = defaultProvider,
             )
+            if (cacheKey != null) {
+                resolvedVersionsCache[cacheKey] = resolved
+            }
+            resolved
         }
     }
 
@@ -356,9 +438,15 @@ class StreamingRepository @Inject constructor(
      * Fetches both Japanese (`subEpisodes`) and English Dub (`dubEpisodes`) episode lists
      * in a single provider request so switching tracks does not re-fetch from the network.
      */
-    suspend fun fetchEpisodesByTrack(providerId: String): Result<ProviderEpisodes> =
+    suspend fun fetchEpisodesByTrack(
+        providerId: String,
+        forceRefresh: Boolean = false,
+    ): Result<ProviderEpisodes> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (!forceRefresh) {
+                    episodesCache[providerId]?.let { return@runCatching it }
+                }
                 val result = when {
                     HianimeParser.isHianimeProviderId(providerId) -> {
                         val eps = fetchHianimeEpisodes(providerId).map { it.episodeNumber }
@@ -386,6 +474,7 @@ class StreamingRepository @Inject constructor(
                     }
                 }
                 if (result.subEpisodes.isEmpty()) throw IOException("No episodes found")
+                episodesCache[providerId] = result
                 result
             }
         }

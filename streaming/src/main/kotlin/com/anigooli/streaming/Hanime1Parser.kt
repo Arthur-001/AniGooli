@@ -14,6 +14,8 @@ object Hanime1Parser {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    private const val MIN_DESCRIPTION_LENGTH = 12
+    private const val MAX_GENRE_LENGTH = 32
     private val cardSplitRegex = Regex("""class="video-item-container"""", RegexOption.IGNORE_CASE)
     private val titleAttrRegex = Regex("""title="([^"]+)"""", RegexOption.IGNORE_CASE)
     private val watchHrefRegex = Regex(
@@ -29,6 +31,15 @@ object Hanime1Parser {
         RegexOption.IGNORE_CASE,
     )
     private val sizeAttrRegex = Regex("""size="(\d+)"""", RegexOption.IGNORE_CASE)
+    private val titleHeadingRegex = Regex("""<h3[^>]+id="shareBtn-title"[^>]*>(.*?)</h3>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val ogTitleRegex = Regex("""<meta[^>]+property="og:title"[^>]+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val captionDescRegex = Regex("""<div[^>]+class="[^"]*video-caption-text[^"]*"[^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val metaDescRegex = Regex("""<meta[^>]+(?:name="description"|property="og:description")[^>]+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val tagLinkRegex = Regex("""<a[^>]+href="[^"]*(?:tags|genre)[^"]*"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+    private val ogImageRegex = Regex("""<meta[^>]+property="og:image"[^>]+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
+    private val htmlTagRegex = Regex("""<[^>]+>""")
+    private val whitespaceRegex = Regex("""\s+""")
 
     /** Returns true if [providerId] belongs to the `hanime1.me` backend. */
     fun isHanime1ProviderId(providerId: String): Boolean = providerId.startsWith(PROVIDER_PREFIX)
@@ -90,6 +101,37 @@ object Hanime1Parser {
             .toList()
         return MediaCandidateList(candidates = candidates)
     }
+
+    /** Parses synopsis, tags/genres, cover image, and year from a `hanime1.me/watch?v=<id>` page. */
+    fun parseAnimeDetails(html: String): ProviderAnimeDetails {
+        val rawTitle = titleHeadingRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: ogTitleRegex.find(html)?.groupValues?.getOrNull(1)
+        val title = rawTitle?.let(::cleanText)?.takeIf { it.isNotEmpty() }
+        val rawDesc = captionDescRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: metaDescRegex.find(html)?.groupValues?.getOrNull(1)
+        val description = rawDesc?.let(::cleanText)?.takeIf { it.length >= MIN_DESCRIPTION_LENGTH }
+        val genres = tagLinkRegex.findAll(html)
+            .map { cleanText(it.groupValues[1]) }
+            .filter { it.isNotEmpty() && it.length <= MAX_GENRE_LENGTH }
+            .distinctBy { it.lowercase() }
+            .toMutableList()
+        if (genres.none { it.equals("Hentai", ignoreCase = true) }) {
+            genres.add(0, "Hentai")
+        }
+        val cover = ogImageRegex.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        val year = yearRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return ProviderAnimeDetails(
+            title = title,
+            description = description,
+            genres = genres,
+            coverImage = cover,
+            year = year,
+        )
+    }
+
+    private fun cleanText(raw: String): String = unescapeHtml(raw.replace(htmlTagRegex, " "))
+        .replace(whitespaceRegex, " ")
+        .trim()
 
     private fun unescapeHtml(raw: String): String = raw
         .replace("&#038;", "&")

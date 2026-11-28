@@ -1,5 +1,7 @@
 package com.anigooli.streaming
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -12,16 +14,21 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val JIKAN_BASE_URL = "https://api.jikan.moe/v4"
+private const val JIKAN_CACHE_FILE = "jikan_metadata_cache.json"
+private const val MAX_JIKAN_CACHE_ENTRIES = 250
 
 /** Metadata record retrieved from the public Jikan (MyAnimeList) v4 API including 18+/Ecchi/Erotica titles. */
+@Serializable
 data class JikanAnimeInfo(
     /** MyAnimeList anime ID. */
     val malId: Int,
@@ -104,6 +111,12 @@ private data class JikanEpisodeDto(
     val title: String? = null,
 )
 
+@Serializable
+private data class JikanDiskCache(
+    val byMalId: Map<Int, JikanAnimeInfo> = emptyMap(),
+    val byQuery: Map<String, List<JikanAnimeInfo>> = emptyMap(),
+)
+
 /**
  * Client for querying Jikan (MAL) v4 anime metadata and episode names,
  * including Ecchi / Erotica / Hentai entries not always exposed by standard AniList queries.
@@ -111,30 +124,97 @@ private data class JikanEpisodeDto(
 @Singleton
 class JikanMetadataClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
+    @ApplicationContext private val context: Context,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val cacheLock = Any()
+    private val malIdCache = ConcurrentHashMap<Int, JikanAnimeInfo>()
+    private val queryCache = ConcurrentHashMap<String, List<JikanAnimeInfo>>()
+    @Volatile
+    private var diskCacheLoaded = false
 
-    /** Fetches detailed anime metadata by MyAnimeList ID. */
-    suspend fun fetchByMalId(malId: Int): JikanAnimeInfo? = withContext(Dispatchers.IO) {
-        if (malId <= 0) return@withContext null
-        runCatching {
-            val body = get("$JIKAN_BASE_URL/anime/$malId") ?: return@runCatching null
-            json.decodeFromString<JikanSingleResponse>(body).data?.toInfo()
-        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-    }
+    /** Fetches detailed anime metadata by MyAnimeList ID, using persistent cache unless [forceRefresh] is true. */
+    suspend fun fetchByMalId(malId: Int, forceRefresh: Boolean = false): JikanAnimeInfo? =
+        withContext(Dispatchers.IO) {
+            if (malId <= 0) return@withContext null
+            ensureDiskCacheLoaded()
+            if (!forceRefresh) {
+                malIdCache[malId]?.let { return@withContext it }
+            }
+            val fetched = runCatching {
+                val body = get("$JIKAN_BASE_URL/anime/$malId") ?: return@runCatching null
+                json.decodeFromString<JikanSingleResponse>(body).data?.toInfo()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (fetched != null) {
+                malIdCache[malId] = fetched
+                persistDiskCache()
+            }
+            fetched ?: malIdCache[malId]
+        }
 
     /** Searches Jikan v4 with `sfw=false` so Ecchi/Erotica/Hentai metadata and covers resolve cleanly. */
-    suspend fun searchAnime(query: String, limit: Int = 10): List<JikanAnimeInfo> =
+    suspend fun searchAnime(
+        query: String,
+        limit: Int = 10,
+        forceRefresh: Boolean = false,
+    ): List<JikanAnimeInfo> =
         withContext(Dispatchers.IO) {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
-            runCatching {
+            val normalizedKey = "${trimmed.lowercase()}|$limit"
+            ensureDiskCacheLoaded()
+            if (!forceRefresh) {
+                queryCache[normalizedKey]?.let { return@withContext it }
+            }
+            val fetched = runCatching {
                 val encoded = URLEncoder.encode(trimmed, "UTF-8")
                 val url = "$JIKAN_BASE_URL/anime?q=$encoded&sfw=false&limit=${limit.coerceIn(1, 25)}"
                 val body = get(url) ?: return@runCatching emptyList()
                 json.decodeFromString<JikanSearchResponse>(body).data.map { it.toInfo() }
             }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            if (fetched.isNotEmpty()) {
+                queryCache[normalizedKey] = fetched
+                fetched.forEach { info ->
+                    if (info.malId > 0) malIdCache[info.malId] = info
+                }
+                persistDiskCache()
+            }
+            fetched.ifEmpty { queryCache[normalizedKey].orEmpty() }
         }
+
+    private fun ensureDiskCacheLoaded() {
+        if (diskCacheLoaded) return
+        synchronized(cacheLock) {
+            if (diskCacheLoaded) return
+            runCatching {
+                val file = File(context.cacheDir, JIKAN_CACHE_FILE)
+                if (file.isFile) {
+                    val decoded = json.decodeFromString<JikanDiskCache>(file.readText())
+                    malIdCache.putAll(decoded.byMalId)
+                    queryCache.putAll(decoded.byQuery)
+                }
+            }
+            diskCacheLoaded = true
+        }
+    }
+
+    private fun persistDiskCache() {
+        synchronized(cacheLock) {
+            runCatching {
+                val trimmedByMal = malIdCache.entries
+                    .take(MAX_JIKAN_CACHE_ENTRIES)
+                    .associate { it.key to it.value }
+                val trimmedByQuery = queryCache.entries
+                    .take(MAX_JIKAN_CACHE_ENTRIES)
+                    .associate { it.key to it.value }
+                val payload = json.encodeToString(
+                    JikanDiskCache.serializer(),
+                    JikanDiskCache(byMalId = trimmedByMal, byQuery = trimmedByQuery),
+                )
+                File(context.cacheDir, JIKAN_CACHE_FILE).writeText(payload)
+            }
+        }
+    }
 
     /** Fetches episode titles for [malId] at [page] (100 episodes per page on Jikan v4). */
     suspend fun fetchEpisodeTitles(malId: Int, page: Int = 1): Map<String, String> =

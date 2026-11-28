@@ -22,6 +22,8 @@ object HentaimamaParser {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    private const val MIN_DESCRIPTION_LENGTH = 12
+    private const val MAX_GENRE_LENGTH = 32
     private val tvShowHrefRegex = Regex(
         """href="(https://hentaimama\.io/tvshows/([^"/]+)/?)"""",
         RegexOption.IGNORE_CASE,
@@ -50,6 +52,14 @@ object HentaimamaParser {
         """https?://[^"'\s<>]+\.(?:mp4|m3u8)(?:\?[^"'\s<>]*)?""",
         RegexOption.IGNORE_CASE,
     )
+    private val h1TitleRegex = Regex("""<h1[^>]*>(.*?)</h1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val wpContentRegex = Regex("""<div\s+class="wp-content"[^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val metaDescRegex = Regex("""<meta[^>]+(?:name="description"|property="og:description")[^>]+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val genreLinkRegex = Regex("""<a[^>]+(?:rel="tag"|href="[^"]*/genres?/[^"]*")[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+    private val ogImageRegex = Regex("""<meta[^>]+property="og:image"[^>]+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val dateSpanRegex = Regex("""<span[^>]+class="[^"]*(?:date|year)[^"]*"[^>]*>[^<]*?(19\d{2}|20\d{2})""", RegexOption.IGNORE_CASE)
+    private val htmlTagRegex = Regex("""<[^>]+>""")
+    private val whitespaceRegex = Regex("""\s+""")
 
     /** Returns true if [providerId] belongs to the `hentaimama.io` backend. */
     fun isHentaimamaProviderId(providerId: String): Boolean = providerId.startsWith(PROVIDER_PREFIX)
@@ -138,6 +148,36 @@ object HentaimamaParser {
     /** Extracts the WordPress `idpost` value from a `hentaimama.io/episodes/...` HTML page. */
     fun parsePostId(episodeHtml: String): String? =
         idPostRegex.find(episodeHtml)?.groupValues?.getOrNull(1)?.trim()
+
+    /** Parses synopsis, genres, cover image, and release year from a `hentaimama.io/tvshows/<slug>/` page. */
+    fun parseAnimeDetails(html: String): ProviderAnimeDetails {
+        val title = h1TitleRegex.find(html)?.groupValues?.getOrNull(1)
+            ?.let(::cleanText)?.takeIf { it.isNotEmpty() }
+        val rawDesc = wpContentRegex.find(html)?.groupValues?.getOrNull(1)
+            ?: metaDescRegex.find(html)?.groupValues?.getOrNull(1)
+        val description = rawDesc?.let(::cleanText)?.takeIf { it.length >= MIN_DESCRIPTION_LENGTH }
+        val genres = genreLinkRegex.findAll(html)
+            .map { cleanText(it.groupValues[1]) }
+            .filter { it.isNotEmpty() && it.length <= MAX_GENRE_LENGTH }
+            .distinctBy { it.lowercase() }
+            .toMutableList()
+        if (genres.none { it.equals("Hentai", ignoreCase = true) }) {
+            genres.add(0, "Hentai")
+        }
+        val cover = ogImageRegex.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        val year = dateSpanRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return ProviderAnimeDetails(
+            title = title,
+            description = description,
+            genres = genres,
+            coverImage = cover,
+            year = year,
+        )
+    }
+
+    private fun cleanText(raw: String): String = unescapeHtml(raw.replace(htmlTagRegex, " "))
+        .replace(whitespaceRegex, " ")
+        .trim()
 
     /** Extracts the `dt_embed` iframe URL from `admin-ajax.php` (`get_player_contents`) JSON. */
     fun parseAjaxEmbedUrl(ajaxBody: String): String? {
