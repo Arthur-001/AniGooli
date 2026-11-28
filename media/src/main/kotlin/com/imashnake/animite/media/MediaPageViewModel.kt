@@ -174,26 +174,41 @@ class MediaPageViewModel @Inject constructor(
 
     /** Detailed media resource from AniList, or Jikan fallback for provider-only entries. */
     val media = combine(
-        flow = refreshTrigger.onStart { emit(Unit) },
-        flow2 = preferencesRepository.language.filterNotNull(),
-        flow3 = preferencesRepository.listSize.filterNotNull(),
-        transform = ::Triple,
-    ).flatMapLatest { (_, language, listSize) ->
-        if (navArgs.id > 0) {
-            mediaRepository.fetchMedia(
-                id = navArgs.id,
-                mediaType = parsedMediaType,
-                perPage = listSize,
-                language = Media.Language.safeValueOf(language),
-            ).asResource()
-        } else {
-            flow {
-                emit(Resource.loading())
-                val jikanInfo = navArgs.malId?.takeIf { it > 0 }?.let { jikanMetadataClient.fetchByMalId(it) }
-                    ?: navArgs.fallbackTitle?.let { q -> jikanMetadataClient.searchAnime(q, limit = 1).firstOrNull() }
-                jikanInfo?.malId?.takeIf { it > 0 }?.let { resolvedMalId = it }
-                emit(Resource.success(buildFallbackMedia(jikanInfo)))
+        combine(
+            flow = refreshTrigger.onStart { emit(Unit) },
+            flow2 = preferencesRepository.language.filterNotNull(),
+            flow3 = preferencesRepository.listSize.filterNotNull(),
+            transform = ::Triple,
+        ).flatMapLatest { (_, language, listSize) ->
+            if (navArgs.id > 0) {
+                mediaRepository.fetchMedia(
+                    id = navArgs.id,
+                    mediaType = parsedMediaType,
+                    perPage = listSize,
+                    language = Media.Language.safeValueOf(language),
+                ).asResource()
+            } else {
+                flow {
+                    emit(Resource.loading())
+                    val jikanInfo = navArgs.malId?.takeIf { it > 0 }?.let { jikanMetadataClient.fetchByMalId(it) }
+                        ?: navArgs.fallbackTitle?.let { q -> jikanMetadataClient.searchAnime(q, limit = 1).firstOrNull() }
+                    jikanInfo?.malId?.takeIf { it > 0 }?.let { resolvedMalId = it }
+                    emit(Resource.success(buildFallbackMedia(jikanInfo)))
+                }
             }
+        },
+        preferencesRepository.allowHentai.filterNotNull(),
+    ) { res, allowHentai ->
+        val data = res.data
+        if (allowHentai || data == null) {
+            res
+        } else {
+            Resource.success(
+                data.copy(
+                    relations = data.relations.filterNot { (_, related) -> related.isHentai }.toImmutableList(),
+                    recommendations = data.recommendations.filterNot { it.isHentai }.toImmutableList(),
+                )
+            )
         }
     }.stateIn(
         scope = viewModelScope,
@@ -203,7 +218,20 @@ class MediaPageViewModel @Inject constructor(
 
     private val _franchise = MutableStateFlow<OrganizedFranchise?>(null)
     /** Multi-hop organized franchise sections (Main Seasons & Movies, OVAs, Mangas). */
-    val franchise: StateFlow<OrganizedFranchise?> = _franchise.asStateFlow()
+    val franchise: StateFlow<OrganizedFranchise?> = combine(
+        _franchise,
+        preferencesRepository.allowHentai.filterNotNull(),
+    ) { orgFranchise, allowHentai ->
+        if (allowHentai || orgFranchise == null) {
+            orgFranchise
+        } else {
+            orgFranchise.copy(
+                mainSeasonsAndMovies = orgFranchise.mainSeasonsAndMovies.filterNot { it.media.isHentai },
+                ovasAndSpecials = orgFranchise.ovasAndSpecials.filterNot { it.media.isHentai },
+                mangas = orgFranchise.mangas.filterNot { it.isHentai },
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     /** True when this entry or any related season/OVA/movie/manga in its franchise is in My List. */
     val isInOfflineList: StateFlow<Boolean> = combine(

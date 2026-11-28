@@ -405,6 +405,7 @@ data class Media(
     enum class Sort {
         POPULARITY,
         TRENDING,
+        LATEST_EPISODES,
         FAVOURITES,
         SCORE,
         EPISODES,
@@ -420,6 +421,9 @@ data class Media(
             }
 
             fun pollute(sort: Sort, isDescending: Boolean): MediaSort {
+                if (sort == LATEST_EPISODES) {
+                    return if (isDescending) MediaSort.UPDATED_AT_DESC else MediaSort.UPDATED_AT
+                }
                 return MediaSort.valueOf(sort.name + if (isDescending) "_DESC" else "")
             }
 
@@ -745,7 +749,15 @@ data class Media(
         val romajiTitle: String? = null,
         /** Raw Native title for matching/offline persistence. */
         val nativeTitle: String? = null,
+        /** @see MediaSmall.isAdult */
+        val isAdult: Boolean = false,
+        /** @see MediaSmall.genres */
+        val genres: ImmutableList<String> = persistentListOf(),
     ) {
+        /** True when this entry is marked 18+ or tagged with the Hentai genre. */
+        val isHentai: Boolean
+            get() = isAdult || genres.any { it.equals("Hentai", ignoreCase = true) }
+
         /** @see MediaSmall.type */
         enum class Type(val type: String) {
             ANIME("Anime"),
@@ -776,6 +788,8 @@ data class Media(
             englishTitle = query.title?.english,
             romajiTitle = query.title?.romaji,
             nativeTitle = query.title?.native,
+            isAdult = query.isAdult == true,
+            genres = query.genres.orEmpty().filterNotNull().toImmutableList(),
         )
     }
 

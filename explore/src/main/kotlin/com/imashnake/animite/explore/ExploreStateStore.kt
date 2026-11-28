@@ -69,12 +69,6 @@ class ExploreStateStore @Inject constructor() {
     /** Whether adult (18+) filter is toggled on. */
     val isAdult = MutableStateFlow(false)
 
-    /** Whether Explore is displaying the "Latest Episodes" airing feed. */
-    val isLatestEpisodes = MutableStateFlow(false)
-
     /** Active pagination page number. */
     val page = MutableStateFlow(1)
-
-    /** Last applied explicit route signature so config changes do not overwrite user edits. */
-    var lastAppliedRouteSignature: String? = null
 }

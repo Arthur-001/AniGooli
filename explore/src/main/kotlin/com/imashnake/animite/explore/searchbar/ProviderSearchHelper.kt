@@ -54,17 +54,15 @@ class ProviderSearchHelper @Inject constructor(
         ): Boolean = size > MAX_CACHE_ENTRIES
     }
 
-    /** Returns cached search results for [query] if present, or null on cache miss. */
-    fun getCachedResults(query: String): ImmutableList<Media.Medium>? {
-        val key = normalizeKey(query)
-        if (key.isEmpty()) return null
+    /** Returns cached search results for [query] and [allowHentai] mode if present, or null on cache miss. */
+    fun getCachedResults(query: String, allowHentai: Boolean = true): ImmutableList<Media.Medium>? {
+        val key = cacheKey(query, allowHentai) ?: return null
         return synchronized(searchCache) { searchCache[key] }
     }
 
-    /** Stores [results] in the in-memory LRU search cache for [query]. */
-    fun putCachedResults(query: String, results: ImmutableList<Media.Medium>) {
-        val key = normalizeKey(query)
-        if (key.isEmpty()) return
+    /** Stores [results] in the in-memory LRU search cache for [query] and [allowHentai] mode. */
+    fun putCachedResults(query: String, results: ImmutableList<Media.Medium>, allowHentai: Boolean = true) {
+        val key = cacheKey(query, allowHentai) ?: return
         synchronized(searchCache) {
             searchCache[key] = results
         }
@@ -104,6 +102,7 @@ class ProviderSearchHelper @Inject constructor(
         providerItems: List<ProviderAnime>,
         jikanItems: List<JikanAnimeInfo>,
         cacheResult: Boolean = true,
+        allowHentai: Boolean = true,
     ): ImmutableList<Media.Medium> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return anilistResults.toImmutableList()
@@ -112,9 +111,10 @@ class ProviderSearchHelper @Inject constructor(
             anilistResults = anilistResults,
             providerItems = providerItems,
             jikanItems = jikanItems,
+            allowHentai = allowHentai,
         )
         if (cacheResult && ranked.isNotEmpty()) {
-            putCachedResults(trimmed, ranked)
+            putCachedResults(trimmed, ranked, allowHentai = allowHentai)
         }
         return ranked
     }
@@ -126,6 +126,7 @@ class ProviderSearchHelper @Inject constructor(
     suspend fun mergeProviderResults(
         query: String,
         anilistResults: List<Media.Medium>,
+        allowHentai: Boolean = true,
     ): ImmutableList<Media.Medium> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return anilistResults.toImmutableList()
@@ -135,6 +136,7 @@ class ProviderSearchHelper @Inject constructor(
             anilistResults = anilistResults,
             providerItems = providerItems,
             jikanItems = jikanItems,
+            allowHentai = allowHentai,
         )
     }
 
@@ -160,6 +162,7 @@ class ProviderSearchHelper @Inject constructor(
         anilistResults: List<Media.Medium>,
         providerItems: List<ProviderAnime>,
         jikanItems: List<JikanAnimeInfo>,
+        allowHentai: Boolean = true,
     ): ImmutableList<Media.Medium> {
         val jikanByMalId = jikanItems.associateBy { it.malId }
         val seenIds = anilistResults.map { it.id }.toHashSet()
@@ -189,6 +192,7 @@ class ProviderSearchHelper @Inject constructor(
 
             val jikanMatch = provider.malId?.let { jikanByMalId[it] }
                 ?: findBestJikanMatch(provider, jikanItems)
+            if (!allowHentai && jikanMatch?.isHentai() == true) continue
             val malId = provider.malId ?: jikanMatch?.malId
             if (malId != null) seenMalIds.add(malId)
 
@@ -229,6 +233,7 @@ class ProviderSearchHelper @Inject constructor(
         }
 
         for (jikan in jikanItems) {
+            if (!allowHentai && jikan.isHentai()) continue
             if (jikan.malId in seenMalIds) continue
             val candidateTitles = listOfNotNull(
                 jikan.titleEnglish,
@@ -287,6 +292,15 @@ class ProviderSearchHelper @Inject constructor(
             else -> 0
         }
     }
+
+    private fun cacheKey(query: String, allowHentai: Boolean): String? {
+        val normalized = normalizeKey(query)
+        return if (normalized.isEmpty()) null else "$normalized|hentai=$allowHentai"
+    }
+
+    private fun JikanAnimeInfo.isHentai(): Boolean =
+        genres.any { it.equals("Hentai", ignoreCase = true) } ||
+            rating?.contains("Hentai", ignoreCase = true) == true
 
     private fun normalizeKey(query: String): String = query.trim().lowercase()
 

@@ -3,6 +3,8 @@ fragment MediaSmall on Media {
     type
     format
     episodes
+    isAdult
+    genres
     seasonYear
     startDate {
         year

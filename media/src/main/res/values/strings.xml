@@ -101,6 +101,7 @@
 
     <string name ="sort_popularity">Popularity</string>
     <string name ="sort_trending">Trending</string>
+    <string name ="sort_latest_episodes">Latest Episodes</string>
     <string name ="sort_favourites">Favourites</string>
     <string name ="sort_score">Score</string>
     <string name ="sort_episodes">Episode Count</string>

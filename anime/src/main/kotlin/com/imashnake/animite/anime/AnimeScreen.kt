@@ -328,16 +328,21 @@ private fun AnimeRow(
         },
         onListClick = {
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            val isLatestEpisodes = mediaList.filterStrategy.isLatestEpisodes
             val sort = mediaList.filterStrategy.sort.singleOrNull()?.sanitize()
             onNavigateToExplore(
                 ExploreRoute(
                     mediaType = MediaType.ANIME.name,
-                    sortName = sort?.first?.name,
-                    isDescending = sort?.second,
+                    sortName = if (isLatestEpisodes) {
+                        Media.Sort.LATEST_EPISODES.name
+                    } else {
+                        sort?.first?.name
+                    },
+                    isDescending = if (isLatestEpisodes) true else sort?.second,
                     season = mediaList.filterStrategy.season?.name,
                     year = mediaList.filterStrategy.year,
                     genre = mediaList.filterStrategy.genre,
-                    isLatestEpisodes = mediaList.filterStrategy.isLatestEpisodes,
+                    isLatestEpisodes = isLatestEpisodes,
                 )
             )
         },

@@ -97,7 +97,13 @@ class ExploreViewModel @Inject constructor(
 
     val selectedSort = stateStore.selectedSort
     val isDescending = stateStore.isDescending
-    val isLatestEpisodes = stateStore.isLatestEpisodes
+    val isLatestEpisodes: StateFlow<Boolean> = selectedSort
+        .map { it == Media.Sort.LATEST_EPISODES }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = stateStore.selectedSort.value == Media.Sort.LATEST_EPISODES,
+        )
 
     val searchQuery = stateStore.searchQuery
 
@@ -113,12 +119,22 @@ class ExploreViewModel @Inject constructor(
         transform = ::Pair
     ).map { ChipFilterSegregation(it.first, it.second) }
 
-    val chipGenreGroup = combine(allGenres, includedGenres, excludedGenres) { (all, included, excluded) ->
+    val chipGenreGroup = combine(
+        allGenres,
+        includedGenres,
+        excludedGenres,
+        preferencesRepository.allowHentai.filterNotNull(),
+    ) { all, included, excluded, allowHentai ->
+        val filterHentai: (Set<String>?) -> List<String> = { set ->
+            set.orEmpty()
+                .let { items -> if (allowHentai) items else items.filterNot { it.equals("Hentai", ignoreCase = true) } }
+                .sorted()
+        }
         ChipFilterGroup(
             type = ChipFilterType.GENRE,
-            allFilters = all.orEmpty().sorted().toImmutableList(),
-            includedFilters = included.orEmpty().sorted().toImmutableList(),
-            excludedFilters = excluded.orEmpty().sorted().toImmutableList()
+            allFilters = filterHentai(all).toImmutableList(),
+            includedFilters = filterHentai(included).toImmutableList(),
+            excludedFilters = filterHentai(excluded).toImmutableList()
         )
     }.stateIn(
         scope = viewModelScope,
@@ -192,31 +208,34 @@ class ExploreViewModel @Inject constructor(
             navArgs.year != null ||
             navArgs.genre != null ||
             navArgs.isLatestEpisodes
-        val routeSignature = listOf(
-            navArgs.mediaType,
-            navArgs.sortName,
-            navArgs.isDescending,
-            navArgs.season,
-            navArgs.year,
-            navArgs.genre,
-            navArgs.isLatestEpisodes,
-        ).joinToString("|")
 
-        if (hasExplicitRouteArgs && routeSignature != stateStore.lastAppliedRouteSignature) {
-            stateStore.lastAppliedRouteSignature = routeSignature
+        if (hasExplicitRouteArgs && savedStateHandle.get<Boolean>(KEY_ROUTE_APPLIED) != true) {
+            savedStateHandle[KEY_ROUTE_APPLIED] = true
             stateStore.searchQuery.value = null
             stateStore.mediaType.value = navArgs.mediaType ?: MediaType.ANIME.name
-            stateStore.selectedSort.value = navArgs.sortName?.let { Media.Sort.valueOf(it) } ?: Media.Sort.POPULARITY
-            stateStore.isDescending.value = navArgs.isDescending ?: true
+            val resolvedSort = if (navArgs.isLatestEpisodes) {
+                Media.Sort.LATEST_EPISODES
+            } else {
+                navArgs.sortName?.let { Media.Sort.safeValueOf(it) } ?: Media.Sort.POPULARITY
+            }
+            stateStore.selectedSort.value = resolvedSort
+            stateStore.isDescending.value = if (resolvedSort == Media.Sort.LATEST_EPISODES) {
+                true
+            } else {
+                navArgs.isDescending ?: true
+            }
             stateStore.selectedSeason.value = navArgs.season
             stateStore.selectedYear.value = navArgs.year
-            stateStore.isLatestEpisodes.value = navArgs.isLatestEpisodes
-            stateStore.includedGenres.value = setOfNotNull(navArgs.genre)
+            val initialGenres = setOfNotNull(navArgs.genre)
+            stateStore.includedGenres.value = initialGenres
             stateStore.excludedGenres.value = emptySet()
+            _allGenres.value?.let { all -> stateStore.allGenres.value = all - initialGenres }
             stateStore.includedFormats.value = emptySet()
             stateStore.excludedFormats.value = emptySet()
+            _allFormats.value?.let { all -> stateStore.allFormats.value = all }
             stateStore.includedStatuses.value = emptySet()
             stateStore.excludedStatuses.value = emptySet()
+            _allStatuses.value?.let { all -> stateStore.allStatuses.value = all }
             stateStore.isAdult.value = navArgs.genre == "Hentai"
             stateStore.page.value = 1
         }
@@ -258,13 +277,13 @@ class ExploreViewModel @Inject constructor(
         flow4 = statusSegregation,
         flow5 = isAdult,
         flow6 = mediaType.onEach {
-            val mediaType = MediaType.valueOf(it)
-            if (mediaType == MediaType.MANGA) {
-                setMediaSeason(null)
+            val activeMediaType = MediaType.valueOf(it)
+            if (activeMediaType == MediaType.MANGA && stateStore.selectedSeason.value != null) {
+                stateStore.selectedSeason.value = null
             }
             setAllFilters(
                 filterType = ChipFilterType.FORMAT,
-                allFilters = when (MediaType.valueOf(it)) {
+                allFilters = when (activeMediaType) {
                     MediaType.ANIME -> Media.Format.animeFormats()
                     else -> Media.Format.mangaFormats()
                 }.map { format -> format.name }.toSet()
@@ -282,25 +301,30 @@ class ExploreViewModel @Inject constructor(
         }
     )
 
-    val isNsfwEnabled = preferencesRepository.isNsfwEnabled.filterNotNull()
+    val isNsfwEnabled = combine(
+        preferencesRepository.isNsfwEnabled.filterNotNull(),
+        preferencesRepository.allowHentai.filterNotNull(),
+    ) { nsfw, allowHentai -> nsfw && allowHentai }
 
     val prefs = combine(
         flow = preferencesRepository.isNsfwEnabled.filterNotNull(),
         flow2 = preferencesRepository.language.filterNotNull(),
         flow3 = preferencesRepository.explorePerPage.filterNotNull(),
-        transform = { isNsfwEnabled, language, explorePerPage ->
-            Prefs(isNsfwEnabled, Media.Language.safeValueOf(language), explorePerPage)
+        flow4 = preferencesRepository.allowHentai.filterNotNull(),
+        transform = { isNsfwEnabled, language, explorePerPage, allowHentai ->
+            Prefs(isNsfwEnabled, Media.Language.safeValueOf(language), explorePerPage, allowHentai)
         }
     )
 
     val filterStrategy = combine(
-        flow = combine(mediaSort, isLatestEpisodes, ::Pair),
+        flow = combine(selectedSort, mediaSort, ::Pair),
         flow2 = searchQuery,
         flow3 = filterSheetOptions,
         flow4 = page,
         flow5 = prefs,
-        transform = { (sort, latestEpisodes), searchQuery, filterSheetOptions, page, prefs ->
+        transform = { (rawSort, sort), searchQuery, filterSheetOptions, page, prefs ->
             val hasHentaiGenre = "Hentai" in filterSheetOptions.genres.included
+            val allowHentai = prefs.allowHentai
             FilterStrategy(
                 mediaType = MediaType.valueOf(filterSheetOptions.mediaType),
                 sort = listOf(sort),
@@ -314,11 +338,11 @@ class ExploreViewModel @Inject constructor(
                 excludedFormats = filterSheetOptions.format.excluded.map { MediaFormat.valueOf(it) }.ifEmpty { null },
                 includedStatuses = filterSheetOptions.status.included.map { MediaStatus.valueOf(it) }.ifEmpty { null },
                 excludedStatuses = filterSheetOptions.status.excluded.map { MediaStatus.valueOf(it) }.ifEmpty { null },
-                isAdult = filterSheetOptions.isAdult || hasHentaiGenre,
-                isNsfwEnabled = prefs.isNsfwEnabled || !searchQuery.isNullOrBlank() || hasHentaiGenre,
+                isAdult = allowHentai && (filterSheetOptions.isAdult || hasHentaiGenre),
+                isNsfwEnabled = allowHentai && (prefs.isNsfwEnabled || !searchQuery.isNullOrBlank() || hasHentaiGenre),
                 language = prefs.language,
                 perPage = prefs.listSize,
-                isLatestEpisodes = latestEpisodes,
+                isLatestEpisodes = rawSort == Media.Sort.LATEST_EPISODES,
             )
         }
     )
@@ -339,7 +363,7 @@ class ExploreViewModel @Inject constructor(
         }
     }.flatMapLatest { (filterStrategy, _) ->
         flow {
-            if (filterStrategy.isLatestEpisodes) {
+            if (filterStrategy.isLatestEpisodes && filterStrategy.search.isNullOrBlank()) {
                 emit(Resource.loading())
                 val latest = mediaListRepository
                     .fetchLatestEpisodesMediumList(useNetwork, filterStrategy)
@@ -363,8 +387,9 @@ class ExploreViewModel @Inject constructor(
                 filterStrategy.mediaType == MediaType.ANIME &&
                 filterStrategy.page == 1
             ) {
+                val allowHentaiInSearch = filterStrategy.isNsfwEnabled
                 if (!useNetwork && !hasExtraFilters) {
-                    val cached = providerSearchHelper.getCachedResults(query)
+                    val cached = providerSearchHelper.getCachedResults(query, allowHentai = allowHentaiInSearch)
                     if (cached != null) {
                         emit(Resource.success(Page(list = cached, info = null)))
                         return@flow
@@ -390,6 +415,7 @@ class ExploreViewModel @Inject constructor(
                     providerItems = extraResults.first,
                     jikanItems = extraResults.second,
                     cacheResult = !hasExtraFilters,
+                    allowHentai = allowHentaiInSearch,
                 )
                 val mergedPage = anilistResource?.data?.copy(list = merged) ?: Page(list = merged, info = null)
                 emit(Resource.success(mergedPage))
@@ -413,24 +439,36 @@ class ExploreViewModel @Inject constructor(
     fun getFallbackMeta(mediaId: Int): SearchFallbackMeta? = providerSearchHelper.getFallbackMeta(mediaId)
 
     fun setMediaSort(sort: Media.Sort) {
-        stateStore.isLatestEpisodes.value = false
         stateStore.selectedSort.value = sort
+        if (sort == Media.Sort.LATEST_EPISODES) {
+            stateStore.isDescending.value = true
+        }
+        stateStore.page.value = 1
     }
 
     fun setIsDescending(isDescending: Boolean) {
-        stateStore.isLatestEpisodes.value = false
+        if (stateStore.selectedSort.value == Media.Sort.LATEST_EPISODES) {
+            return
+        }
         stateStore.isDescending.value = isDescending
+        stateStore.page.value = 1
     }
 
     fun setSearchQuery(searchQuery: String?) {
-        stateStore.isLatestEpisodes.value = false
         stateStore.searchQuery.value = searchQuery
+        stateStore.page.value = 1
     }
 
     fun setMediaType(type: String) {
         if (stateStore.mediaType.value != type) {
-            stateStore.isLatestEpisodes.value = false
+            if (type == MediaType.MANGA.name &&
+                (stateStore.selectedSort.value == Media.Sort.EPISODES ||
+                    stateStore.selectedSort.value == Media.Sort.LATEST_EPISODES)
+            ) {
+                stateStore.selectedSort.value = Media.Sort.POPULARITY
+            }
             stateStore.mediaType.value = type
+            stateStore.page.value = 1
             resetFilter(ChipFilterType.FORMAT)
         }
     }
@@ -440,10 +478,14 @@ class ExploreViewModel @Inject constructor(
             ChipFilterType.GENRE -> {
                 _allGenres.value = allFilters
                 allGenres.value = allFilters
+                    ?.minus(includedGenres.value)
+                    ?.minus(excludedGenres.value)
             }
             ChipFilterType.FORMAT -> {
                 _allFormats.value = allFilters
                 allFormats.value = allFilters
+                    ?.minus(includedFormats.value)
+                    ?.minus(excludedFormats.value)
             }
             ChipFilterType.STATUS -> {
                 _allStatuses.value = allFilters
@@ -454,7 +496,7 @@ class ExploreViewModel @Inject constructor(
 
     fun includeFilter(filterType: ChipFilterType, filter: String?) {
         if (filter == null) return
-        stateStore.isLatestEpisodes.value = false
+        stateStore.page.value = 1
         when (filterType) {
             ChipFilterType.GENRE -> {
                 includedGenres.value = includedGenres.value + filter
@@ -473,7 +515,7 @@ class ExploreViewModel @Inject constructor(
 
     fun excludeFilter(filterType: ChipFilterType, filter: String?) {
         if (filter == null) return
-        stateStore.isLatestEpisodes.value = false
+        stateStore.page.value = 1
         when (filterType) {
             ChipFilterType.GENRE -> {
                 excludedGenres.value = excludedGenres.value + filter
@@ -492,7 +534,7 @@ class ExploreViewModel @Inject constructor(
 
     fun clearFilter(filterType: ChipFilterType, filter: String?) {
         if (filter == null) return
-        stateStore.isLatestEpisodes.value = false
+        stateStore.page.value = 1
         when (filterType) {
             ChipFilterType.GENRE -> {
                 allGenres.value = allGenres.value?.plus(filter)
@@ -510,13 +552,13 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun setMediaSeason(season: String?) {
-        stateStore.isLatestEpisodes.value = false
         stateStore.selectedSeason.value = season
+        stateStore.page.value = 1
     }
 
     fun setMediaYear(year: Int?) {
-        stateStore.isLatestEpisodes.value = false
         stateStore.selectedYear.value = year
+        stateStore.page.value = 1
     }
 
     fun setPage(page: Int) {
@@ -524,12 +566,12 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun setIsAdult(isAdult: Boolean) {
-        stateStore.isLatestEpisodes.value = false
         stateStore.isAdult.value = isAdult
+        stateStore.page.value = 1
     }
 
     fun resetFilter(filterType: ChipFilterType) {
-        stateStore.isLatestEpisodes.value = false
+        stateStore.page.value = 1
         when (filterType) {
             ChipFilterType.GENRE -> {
                 allGenres.value = _allGenres.value
@@ -556,7 +598,6 @@ class ExploreViewModel @Inject constructor(
         stateStore.selectedSeason.value = null
         stateStore.selectedYear.value = null
         stateStore.isAdult.value = false
-        stateStore.isLatestEpisodes.value = false
         ChipFilterType.entries.forEach {
             resetFilter(it)
         }
@@ -587,6 +628,7 @@ class ExploreViewModel @Inject constructor(
     companion object {
         private const val SEARCH_QUERY = "searchQuery"
         private const val EARLIEST_YEAR = 1940
+        private const val KEY_ROUTE_APPLIED = "explore_route_applied"
     }
 
     enum class ChipFilterType(val tag: String) {

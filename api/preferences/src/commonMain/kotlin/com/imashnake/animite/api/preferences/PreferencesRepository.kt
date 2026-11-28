@@ -18,6 +18,7 @@ private const val DEFAULT_DENSITY_KEY = "COMFY"
 private const val USE_SYSTEM_COLOR_SCHEME = true
 private const val IS_AMOLED = false
 private const val IS_NSFW_ENABLED = false
+private const val ALLOW_HENTAI = false
 private const val DEFAULT_LANGUAGE_KEY = "ENGLISH"
 private const val SHOW_USER_DESCRIPTION = true
 private const val USE_PROFILE_COLOR = true
@@ -176,6 +177,14 @@ class PreferencesRepository internal constructor(
     val isNsfwEnabled = dataStore.getValue(isNsfwEnabledKey, IS_NSFW_ENABLED)
     suspend fun setIsNsfwEnabled(isNsfwEnabled: Boolean) {
         dataStore.setValue(isNsfwEnabledKey, isNsfwEnabled)
+    }
+
+    private val allowHentaiKey = booleanPreferencesKey("allow_hentai")
+    /** Whether adult (+18 / Hentai) entries are allowed in searches and media detail sections. */
+    val allowHentai = dataStore.getValue(allowHentaiKey, ALLOW_HENTAI)
+    /** Persists the Allow Hentai (+18) preference. */
+    suspend fun setAllowHentai(allowHentai: Boolean) {
+        dataStore.setValue(allowHentaiKey, allowHentai)
     }
 
     // TODO: Expose and set enum value.

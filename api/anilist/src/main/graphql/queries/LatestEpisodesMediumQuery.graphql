@@ -22,6 +22,8 @@ query LatestEpisodesMediumQuery(
             episode
             media {
                 isAdult
+                status
+                genres
                 ...MediaMedium
             }
         }

@@ -51,6 +51,7 @@ class SettingsViewModel @Inject constructor(
     val isAmoled = preferencesRepository.isAmoled.filterNotNull()
     val density = preferencesRepository.density.filterNotNull()
     val isNsfwEnabled = preferencesRepository.isNsfwEnabled.filterNotNull()
+    val allowHentai = preferencesRepository.allowHentai.filterNotNull()
     val language = preferencesRepository.language.filterNotNull()
     val listSize = preferencesRepository.listSize.filterNotNull()
     val isDevOptionsEnabled = preferencesRepository.isDevOptionsEnabled.filterNotNull()
@@ -159,6 +160,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setIsNsfwEnabled(isNsfwEnabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         preferencesRepository.setIsNsfwEnabled(isNsfwEnabled)
+    }
+
+    fun setAllowHentai(allowHentai: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        preferencesRepository.setAllowHentai(allowHentai)
     }
 
     fun setLanguage(language: Media.Language) = viewModelScope.launch(Dispatchers.IO) {

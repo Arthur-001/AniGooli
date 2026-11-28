@@ -77,6 +77,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -192,7 +193,16 @@ fun ExploreScreen(
     val chipStatusGroup by viewModel.chipStatusGroup.collectAsState()
     val cardSize by viewModel.cardSize.collectAsState()
     val explorePerPage by viewModel.explorePerPage.collectAsState()
-    val isLatestEpisodes by viewModel.isLatestEpisodes.collectAsState()
+
+    val scope = rememberCoroutineScope()
+    val currentPage = explorePage?.data?.info?.currentPage
+    var lastScrolledPage by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(currentPage) {
+        if (currentPage != null && lastScrolledPage != currentPage) {
+            lastScrolledPage = currentPage
+            listState.scrollToItem(0)
+        }
+    }
 
     var isRefreshing by remember { mutableStateOf(false) }
     val pullToRefreshState = rememberPullToRefreshState()
@@ -272,12 +282,13 @@ fun ExploreScreen(
                 Sort(
                     sorts = Media.Sort.entries.fastFilter {
                         when (mediaType) {
-                            MediaType.MANGA.name -> it != Media.Sort.EPISODES
+                            MediaType.MANGA.name -> {
+                                it != Media.Sort.EPISODES && it != Media.Sort.LATEST_EPISODES
+                            }
                             else -> true
                         }
                     }.toImmutableList(),
                     selectedSort = selectedSort,
-                    isLatestEpisodes = isLatestEpisodes,
                     onSortSelected = { viewModel.setMediaSort(it) },
                     isDescending = isDescending,
                     toggleOrder = { viewModel.setIsDescending(!isDescending) },
@@ -335,7 +346,10 @@ fun ExploreScreen(
                                 )
                             },
                             pageInfo = explorePage?.data?.info,
-                            onPageChanged = viewModel::setPage,
+                            onPageChanged = { newPage ->
+                                viewModel.setPage(newPage)
+                                scope.launch { listState.scrollToItem(0) }
+                            },
                             shouldShowRank = true,
                             cardSize = cardSize,
                             modifier = Modifier
@@ -474,7 +488,6 @@ private fun SearchBar(
 private fun Sort(
     sorts: ImmutableList<Media.Sort>,
     selectedSort: Media.Sort,
-    isLatestEpisodes: Boolean,
     onSortSelected: (Media.Sort) -> Unit,
     isDescending: Boolean,
     toggleOrder: () -> Unit,
@@ -511,26 +524,24 @@ private fun Sort(
                     modifier = Modifier.size(11.dp)
                 )
                 Text(
-                    text = if (isLatestEpisodes) {
-                        stringResource(R.string.latest_episodes_sort)
-                    } else {
-                        stringResource(it.res)
-                    },
+                    text = stringResource(it.res),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
 
-                val expandToCollapse = AnimatedImageVector.animatedVectorResource(
-                    R.drawable.order
-                )
-                Icon(
-                    painter = rememberAnimatedVectorPainter(
-                        animatedImageVector = expandToCollapse,
-                        atEnd = isDescending,
-                    ),
-                    contentDescription = null,
-                    modifier = Modifier.size(11.dp)
-                )
+                if (it != Media.Sort.LATEST_EPISODES) {
+                    val expandToCollapse = AnimatedImageVector.animatedVectorResource(
+                        R.drawable.order
+                    )
+                    Icon(
+                        painter = rememberAnimatedVectorPainter(
+                            animatedImageVector = expandToCollapse,
+                            atEnd = isDescending,
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
             }
         }
 
@@ -595,7 +606,7 @@ private fun Sort(
                                 )
                                 Text(stringResource(sort.res))
                             }
-                            if (isSortSelected) {
+                            if (isSortSelected && sort != Media.Sort.LATEST_EPISODES) {
                                 val order = AnimatedImageVector.animatedVectorResource(
                                     R.drawable.order
                                 )
@@ -618,7 +629,11 @@ private fun Sort(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
                         if (isSortSelected) {
-                            toggleOrder()
+                            if (sort != Media.Sort.LATEST_EPISODES) {
+                                toggleOrder()
+                            } else {
+                                setExpanded(false)
+                            }
                         } else {
                             onSortSelected(sort)
                         }

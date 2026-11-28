@@ -143,6 +143,7 @@ fun SettingsPage(
     val selectedDensity by viewModel.density.collectAsState(initial = Density.COMFY.name)
 
     val isNsfwEnabled by viewModel.isNsfwEnabled.collectAsState(initial = false)
+    val allowHentai by viewModel.allowHentai.collectAsState(initial = false)
     val rawSelectedLanguage by viewModel.language.collectAsState(initial = Media.Language.ENGLISH.name)
     val selectedLanguage = Media.Language.safeValueOf(rawSelectedLanguage).name
     val listSize by viewModel.listSize.collectAsState(initial = 10)
@@ -385,6 +386,11 @@ fun SettingsPage(
                                     orientation = Item.Orientation.HORIZONTAL
                                 ),
                                 Item(
+                                    icon = R.drawable.nsfw,
+                                    label = R.string.allow_hentai,
+                                    orientation = Item.Orientation.HORIZONTAL
+                                ),
+                                Item(
                                     icon = R.drawable.title_language,
                                     label = R.string.title_language,
                                     orientation = Item.Orientation.VERTICAL
@@ -415,23 +421,31 @@ fun SettingsPage(
                                             } else HapticFeedbackType.ToggleOn
                                         )
                                     }
+                                    1 -> {
+                                        viewModel.setAllowHentai(!allowHentai)
+                                        haptic.performHapticFeedback(
+                                            hapticFeedbackType = if (allowHentai) {
+                                                HapticFeedbackType.ToggleOff
+                                            } else HapticFeedbackType.ToggleOn
+                                        )
+                                    }
                                 }
                             },
                             onItemLongClick = { index ->
                                 when (index) {
-                                    2 -> {
+                                    3 -> {
                                         viewModel.setListSize(10)
                                         haptic.performHapticFeedback(
                                             HapticFeedbackType.LongPress
                                         )
                                     }
-                                    3 -> {
+                                    4 -> {
                                         viewModel.resetAnimeLists()
                                         haptic.performHapticFeedback(
                                             HapticFeedbackType.LongPress
                                         )
                                     }
-                                    4 -> {
+                                    5 -> {
                                         viewModel.resetMangaLists()
                                         haptic.performHapticFeedback(
                                             HapticFeedbackType.LongPress
@@ -468,6 +482,30 @@ fun SettingsPage(
                                 }
 
                                 1 -> {
+                                    Switch(
+                                        checked = allowHentai,
+                                        onCheckedChange = {
+                                            viewModel.setAllowHentai(it)
+                                            haptic.performHapticFeedback(
+                                                hapticFeedbackType = if (!it) {
+                                                    HapticFeedbackType.ToggleOff
+                                                } else HapticFeedbackType.ToggleOn
+                                            )
+                                        },
+                                        thumbContent = {
+                                            if (allowHentai) {
+                                                Icon(
+                                                    imageVector = ImageVector.vectorResource(R.drawable.eye),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+
+                                2 -> {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(
                                             ButtonGroupDefaults.ConnectedSpaceBetween
@@ -500,7 +538,7 @@ fun SettingsPage(
                                     }
                                 }
 
-                                2 -> {
+                                3 -> {
                                     Slider(
                                         value = listSize.toFloat(),
                                         onValueChange = {
@@ -532,7 +570,7 @@ fun SettingsPage(
                                     )
                                 }
 
-                                3 -> {
+                                4 -> {
                                     ReorderableList(
                                         list = animeLists,
                                         isItemChecked = { animeListsIndices[it] > 0 },
@@ -542,7 +580,7 @@ fun SettingsPage(
                                     )
                                 }
 
-                                4 -> {
+                                5 -> {
                                     ReorderableList(
                                         list = mangaLists,
                                         isItemChecked = { mangaListsIndices[it] > 0 },

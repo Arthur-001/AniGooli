@@ -63,8 +63,9 @@ class SearchViewModel @Inject constructor(
         flow = preferencesRepository.isNsfwEnabled.filterNotNull(),
         flow2 = preferencesRepository.language.filterNotNull(),
         flow3 = preferencesRepository.listSize.filterNotNull(),
-        transform = { isNsfwEnabled, language, listSize ->
-            Prefs(isNsfwEnabled, Media.Language.safeValueOf(language), listSize)
+        flow4 = preferencesRepository.allowHentai.filterNotNull(),
+        transform = { isNsfwEnabled, language, listSize, allowHentai ->
+            Prefs(isNsfwEnabled, Media.Language.safeValueOf(language), listSize, allowHentai)
         }
     )
 
@@ -81,7 +82,8 @@ class SearchViewModel @Inject constructor(
             flowOf(Resource.success(persistentListOf()))
         } else {
             flow {
-                val cached = providerSearchHelper.getCachedResults(trimmed)
+                val allowHentai = prefs.allowHentai
+                val cached = providerSearchHelper.getCachedResults(trimmed, allowHentai = allowHentai)
                 if (cached != null) {
                     // Instant response from cache, then refresh in background for new releases/episodes
                     emit(Resource.success(cached))
@@ -96,7 +98,7 @@ class SearchViewModel @Inject constructor(
                                 searchRepository.fetchSearch(
                                     type = mediaType,
                                     search = trimmed,
-                                    isNsfwEnabled = true,
+                                    isNsfwEnabled = allowHentai,
                                     language = prefs.language,
                                     perPage = prefs.listSize,
                                 ).firstOrNull()?.getOrNull()
@@ -112,10 +114,14 @@ class SearchViewModel @Inject constructor(
                 }
 
                 if (mediaType == MediaType.ANIME) {
-                    val combined = providerSearchHelper.mergeProviderResults(trimmed, anilistList)
+                    val combined = providerSearchHelper.mergeProviderResults(
+                        query = trimmed,
+                        anilistResults = anilistList,
+                        allowHentai = allowHentai,
+                    )
                     emit(Resource.success(combined))
                 } else {
-                    providerSearchHelper.putCachedResults(trimmed, rankedAnilist)
+                    providerSearchHelper.putCachedResults(trimmed, rankedAnilist, allowHentai = allowHentai)
                     emit(Resource.success(rankedAnilist))
                 }
             }
