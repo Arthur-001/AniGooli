@@ -199,10 +199,11 @@ fun ExploreScreen(
     val cardSize by viewModel.cardSize.collectAsState()
     val explorePerPage by viewModel.explorePerPage.collectAsState()
 
-    var lastLoadedPage by remember { mutableStateOf<Page?>(null) }
+    var lastLoadedPage by remember { mutableStateOf<Page<Media.Medium>?>(null) }
     LaunchedEffect(explorePage) {
-        if (explorePage is Resource.Success) {
-            lastLoadedPage = explorePage.data
+        val successPage = (explorePage as? Resource.Success)?.data
+        if (successPage != null) {
+            lastLoadedPage = successPage
         }
     }
     val displayedPage = (explorePage as? Resource.Success)?.data ?: lastLoadedPage
