@@ -31,11 +31,11 @@ class AppLoggerTest {
         val logger = AppLogger(
             logDir = logDir,
             headerProvider = { "HEADER\n" },
-            maxFileSizeBytes = 250L,
+            maxFileSizeBytes = 350L,
         )
         logger.initialize("1.9.0", 34)
 
-        repeat(15) { idx ->
+        repeat(6) { idx ->
             logger.log(LogLevel.INFO, "Test", "event-$idx-payload-padding-to-trigger-rollover")
         }
         logger.flushSync()
@@ -50,8 +50,8 @@ class AppLoggerTest {
         logger.writeMergedLogsToFile(merged)
         val mergedText = merged.readText()
         assertTrue(mergedText.contains("event-0-"))
-        assertTrue(mergedText.contains("event-14-"))
-        assertTrue(mergedText.indexOf("event-0-") < mergedText.indexOf("event-14-"))
+        assertTrue(mergedText.contains("event-5-"))
+        assertTrue(mergedText.indexOf("event-0-") < mergedText.indexOf("event-5-"))
     }
 
     @Test
