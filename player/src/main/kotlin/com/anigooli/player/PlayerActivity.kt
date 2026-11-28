@@ -100,6 +100,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -107,6 +108,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -114,8 +116,6 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.PlayerView
 import com.anigooli.streaming.AudioTrack
 import com.anigooli.streaming.StreamSource
@@ -133,8 +133,12 @@ private const val SAVE_PROGRESS_EVERY_TICKS = 50
 private const val PIP_RATIO_NUM = 16
 private const val PIP_RATIO_DEN = 9
 private const val MIN_RAM_MS = 15_000
-private const val REBUFFER_MIN_MS = 1_500
-private const val REBUFFER_AFTER_SEEK_MS = 3_000
+private const val MIN_RAM_BUFFER_CAP_MS = 30_000
+private const val MAX_RAM_BUFFER_CAP_MS = 120_000
+private const val BYTES_PER_KB = 1024
+private const val REBUFFER_MIN_MS = 1_000
+private const val REBUFFER_AFTER_SEEK_MS = 1_500
+private const val END_OF_EPISODE_GUARD_MS = 2_000L
 private const val FAST_FORWARD_HOLD_SPEED = 2.0f
 private const val HALF_SCREEN_RATIO = 0.5f
 private const val MAX_PINCH_ZOOM = 2.5f
@@ -247,15 +251,23 @@ private fun PlayerScreen(
 
     val exoPlayer = remember {
         val ramMb = viewModel.preBufferManager.recommendedRamBufferMb()
-        val ramMs = (ramMb * 1024).coerceIn(30_000, 120_000)
+        val ramMs = (ramMb * BYTES_PER_KB).coerceIn(MIN_RAM_BUFFER_CAP_MS, MAX_RAM_BUFFER_CAP_MS)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setTargetBufferBytes(ramMb * 1024 * 1024)
+            .setTargetBufferBytes(ramMb * BYTES_PER_KB * BYTES_PER_KB)
             .setBufferDurationsMs(MIN_RAM_MS, ramMs, REBUFFER_MIN_MS, REBUFFER_AFTER_SEEK_MS)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
     }
 
@@ -302,17 +314,23 @@ private fun PlayerScreen(
     var offlineCachedOnly by remember { mutableStateOf(false) }
     var knownDurationMs by remember { mutableLongStateOf(0L) }
     var pendingOfflineSeekMs by remember { mutableStateOf<Long?>(null) }
+    var hasCheckedInitialEnd by remember { mutableStateOf(false) }
     val latestState by rememberUpdatedState(state)
+    val latestTotalDurMs by rememberUpdatedState(maxOf(durationMs, knownDurationMs).coerceAtLeast(0L))
 
-    LaunchedEffect(state.preBufferState.totalDurationMs) {
-        val d = state.preBufferState.totalDurationMs
-        if (d > knownDurationMs) knownDurationMs = d
+    LaunchedEffect(state.preBufferState.totalDurationMs, state.isLocalFile) {
+        if (!state.isLocalFile) {
+            val d = state.preBufferState.totalDurationMs
+            if (d > knownDurationMs) knownDurationMs = d
+        }
     }
 
     fun maxOfflineSeekMs(): Long {
         val total = maxOf(durationMs, knownDurationMs)
         val frac = latestState.preBufferState.progressFraction
-        if (!offlineCachedOnly || frac >= 0.999f) return total.coerceAtLeast(0L)
+        if (latestState.isLocalFile || !offlineCachedOnly || frac >= 0.999f) {
+            return total.coerceAtLeast(0L)
+        }
         val playerDur = exoPlayer.duration.takeIf { it > 0L }
         val limitByFrac = if (total > 0L && frac > 0f) (total * frac).toLong() else Long.MAX_VALUE
         val bounded = when {
@@ -326,25 +344,33 @@ private fun PlayerScreen(
 
     fun seekSafely(targetMs: Long) {
         val total = maxOf(durationMs, knownDurationMs).coerceAtLeast(0L)
-        val clamped = if (offlineCachedOnly && latestState.preBufferState.progressFraction < 0.999f) {
+        val clamped = if (
+            !latestState.isLocalFile &&
+            offlineCachedOnly &&
+            latestState.preBufferState.progressFraction < 0.999f
+        ) {
             val limit = maxOfflineSeekMs()
             if (targetMs > limit) {
-                tapIndicatorText = "Only ${(latestState.preBufferState.progressFraction * 100).toInt()}% pre-buffered offline"
+                val pct = (latestState.preBufferState.progressFraction * PERCENT_MAX).toInt()
+                tapIndicatorText = "Only $pct% pre-buffered offline"
                 limit
             } else {
                 targetMs.coerceAtLeast(0L)
             }
-        } else {
+        } else if (total > 0L) {
             targetMs.coerceIn(0L, total)
+        } else {
+            targetMs.coerceAtLeast(0L)
         }
+        val wasEnded = exoPlayer.playbackState == Player.STATE_ENDED
         if (exoPlayer.playbackState == Player.STATE_IDLE || playerErrorText != null) {
             playerErrorText = null
-            exoPlayer.prepare()
             exoPlayer.seekTo(clamped)
+            exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         } else {
             exoPlayer.seekTo(clamped)
-            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            if (wasEnded) {
                 exoPlayer.playWhenReady = true
             }
         }
@@ -368,22 +394,30 @@ private fun PlayerScreen(
                 }
                 isBuffering = nowBuffering
                 if (playbackState == Player.STATE_READY) {
+                    hasCheckedInitialEnd = true
                     playerErrorText = null
                     val d = exoPlayer.duration.coerceAtLeast(0L)
                     durationMs = d
                     if (d > knownDurationMs) knownDurationMs = d
-                    if (offlineCachedOnly && d > 0L && exoPlayer.currentPosition >= d) {
-                        val safePos = (d - 2_000L).coerceAtLeast(0L)
+                    if (!latestState.isLocalFile && offlineCachedOnly && d > 0L && exoPlayer.currentPosition >= d) {
+                        val safePos = (d - END_OF_EPISODE_GUARD_MS).coerceAtLeast(0L)
                         exoPlayer.seekTo(safePos)
                         currentPosMs = safePos
                     }
-                } else if (
-                    playbackState == Player.STATE_ENDED &&
-                    offlineCachedOnly &&
-                    latestState.preBufferState.progressFraction < 0.999f
-                ) {
-                    tapIndicatorText =
-                        "Reached ${(latestState.preBufferState.progressFraction * 100).toInt()}% pre-buffered limit (offline)"
+                } else if (playbackState == Player.STATE_ENDED) {
+                    if (!hasCheckedInitialEnd && latestState.targetSeekPositionMs > 0L) {
+                        hasCheckedInitialEnd = true
+                        exoPlayer.seekTo(0L)
+                        exoPlayer.playWhenReady = true
+                        currentPosMs = 0L
+                    } else if (
+                        !latestState.isLocalFile &&
+                        offlineCachedOnly &&
+                        latestState.preBufferState.progressFraction < 0.999f
+                    ) {
+                        val pct = (latestState.preBufferState.progressFraction * PERCENT_MAX).toInt()
+                        tapIndicatorText = "Reached $pct% pre-buffered limit (offline)"
+                    }
                 }
             }
 
@@ -438,7 +472,17 @@ private fun PlayerScreen(
     // Reset offline-mode and duration tracking only when changing stream/file
     LaunchedEffect(state.selectedSource, state.localVideoPath, state.isLocalFile) {
         offlineCachedOnly = false
-        knownDurationMs = state.preBufferState.totalDurationMs.coerceAtLeast(0L)
+        hasCheckedInitialEnd = false
+        durationMs = 0L
+        currentPosMs = 0L
+        bufferedPosMs = 0L
+        isBuffering = true
+        playerErrorText = null
+        knownDurationMs = if (state.isLocalFile) {
+            0L
+        } else {
+            state.preBufferState.totalDurationMs.coerceAtLeast(0L)
+        }
         pendingOfflineSeekMs = null
     }
 
@@ -466,18 +510,17 @@ private fun PlayerScreen(
             } else {
                 val extractorsFactory = DefaultExtractorsFactory()
                     .setConstantBitrateSeekingEnabled(true)
-                    .setTsExtractorMode(TsExtractor.MODE_MULTI_PMT)
-                    .setTsExtractorFlags(
-                        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-                    )
                 ProgressiveMediaSource.Factory(dataFactory, extractorsFactory)
                     .createMediaSource(MediaItem.fromUri(mediaUri))
             }
+            val startPosMs = state.targetSeekPositionMs.coerceAtLeast(0L)
+            if (startPosMs > 0L) {
+                exoPlayer.setMediaSource(finalSource, startPosMs)
+            } else {
+                exoPlayer.setMediaSource(finalSource)
+            }
             exoPlayer.playWhenReady = true
-            exoPlayer.setMediaSource(finalSource)
             exoPlayer.prepare()
-            if (state.targetSeekPositionMs > 0L) exoPlayer.seekTo(state.targetSeekPositionMs)
         } else {
             val source = state.selectedSource ?: return@LaunchedEffect
             val dataFactory = viewModel.preBufferManager.createDataSourceFactory(
@@ -504,12 +547,15 @@ private fun PlayerScreen(
             } else {
                 videoSource
             }
-            exoPlayer.setMediaSource(finalSource)
-            exoPlayer.prepare()
-            val seekTarget = pendingOfflineSeekMs ?: state.targetSeekPositionMs
+            val seekTarget = (pendingOfflineSeekMs ?: state.targetSeekPositionMs).coerceAtLeast(0L)
             pendingOfflineSeekMs = null
-            if (seekTarget > 0L) exoPlayer.seekTo(seekTarget)
+            if (seekTarget > 0L) {
+                exoPlayer.setMediaSource(finalSource, seekTarget)
+            } else {
+                exoPlayer.setMediaSource(finalSource)
+            }
             exoPlayer.playWhenReady = true
+            exoPlayer.prepare()
         }
     }
 
@@ -633,7 +679,7 @@ private fun PlayerScreen(
                                     tryAwaitRelease()
                                     if (activeHud == GestureHudType.SPEED) {
                                         activeHud = null
-                                        exoPlayer.setPlaybackSpeed(state.playbackSpeed)
+                                        exoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
                                     }
                                 },
                             )
@@ -642,7 +688,7 @@ private fun PlayerScreen(
                     .then(
                         if (!isLocked) {
                             Modifier
-                                .pointerInput(durationMs, knownDurationMs) {
+                                .pointerInput(Unit) {
                                     var dragType: GestureHudType? = null
                                     var dragStartX = 0f
                                     var startPosMs = 0L
@@ -678,8 +724,12 @@ private fun PlayerScreen(
                                                     accumulatedX += dragAmount.x
                                                     val delta = ((accumulatedX / width) * SEEK_DRAG_WINDOW_MS).toLong()
                                                     seekDeltaMs = delta
-                                                    seekPreviewMs = (startPosMs + delta)
-                                                        .coerceIn(0L, maxOf(durationMs, knownDurationMs).coerceAtLeast(1L))
+                                                    val totalDur = latestTotalDurMs
+                                                    seekPreviewMs = if (totalDur > 0L) {
+                                                        (startPosMs + delta).coerceIn(0L, totalDur)
+                                                    } else {
+                                                        (startPosMs + delta).coerceAtLeast(0L)
+                                                    }
                                                 }
                                                 GestureHudType.BRIGHTNESS -> {
                                                     accumulatedBright = (accumulatedBright - dragAmount.y / height).coerceIn(0.01f, 1f)
@@ -877,11 +927,10 @@ private fun PlayerScreen(
                     bufferedPosMs = bufferedPosMs,
                     onBack = onBack,
                     onPlayPause = {
-                        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                        if (exoPlayer.playbackState == Player.STATE_IDLE || playerErrorText != null) {
                             seekSafely(currentPosMs)
                         } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                            val restartAt = if (offlineCachedOnly && currentPosMs >= maxOfflineSeekMs()) 0L else currentPosMs
-                            seekSafely(restartAt)
+                            seekSafely(0L)
                             exoPlayer.play()
                         } else if (exoPlayer.isPlaying) {
                             exoPlayer.pause()
@@ -1220,6 +1269,8 @@ private fun VideoSeekBar(
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestOnSeekTo by rememberUpdatedState(onSeekTo)
 
     val currentFraction = if (durationMs > 0L) {
         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -1230,31 +1281,34 @@ private fun VideoSeekBar(
     Canvas(
         modifier = modifier
             .height(28.dp)
-            .pointerInput(durationMs) {
+            .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    if (durationMs > 0L && size.width > 0) {
+                    if (latestDurationMs > 0L && size.width > 0) {
                         val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onSeekTo((frac * durationMs).toLong())
+                        latestOnSeekTo((frac * latestDurationMs).toLong())
                     }
                 }
             }
-            .pointerInput(durationMs) {
+            .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        if (durationMs > 0L && size.width > 0) {
+                        if (latestDurationMs > 0L && size.width > 0) {
                             isDragging = true
                             dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onSeekTo((dragFraction * durationMs).toLong())
                         }
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        if (durationMs > 0L && size.width > 0) {
+                        if (latestDurationMs > 0L && size.width > 0) {
                             dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onSeekTo((dragFraction * durationMs).toLong())
                         }
                     },
-                    onDragEnd = { isDragging = false },
+                    onDragEnd = {
+                        if (isDragging && latestDurationMs > 0L) {
+                            latestOnSeekTo((dragFraction * latestDurationMs).toLong())
+                        }
+                        isDragging = false
+                    },
                     onDragCancel = { isDragging = false },
                 )
             },

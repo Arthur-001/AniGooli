@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 
 private const val STOP_TIMEOUT_MS = 5_000L
@@ -499,11 +500,15 @@ class MediaPageViewModel @Inject constructor(
     /** Streams [episode], respecting preferred player (`IN_APP` vs `MPV`) or forcing MPV when [forceMpv] is true. */
     fun watchEpisode(episode: String, forceMpv: Boolean = false) {
         val currentMedia = media.value.data ?: return
-        val providerId = _streamingState.value.providerId ?: return
-        val allEps = _streamingState.value.episodesFor(audioTrack.value)
         val existingDownload = downloadsByEpisode.value[episode]
         val localPath = existingDownload?.videoFilePath
-        if (localPath != null && existingDownload.status == "COMPLETED") {
+        val localFile = localPath?.let(::File)
+        if (localFile != null &&
+            existingDownload.status == "COMPLETED" &&
+            localFile.exists() &&
+            localFile.length() > 0L
+        ) {
+            val providerId = _streamingState.value.providerId
             viewModelScope.launch {
                 libraryRepository.recordWatchHistory(
                     anilistId = currentMedia.id,
@@ -517,7 +522,7 @@ class MediaPageViewModel @Inject constructor(
             if (forceMpv) {
                 val ok = playerNavigator.openInExternalMpv(
                     title = "${currentMedia.title ?: "Anime"} - Episode $episode",
-                    urlOrPath = localPath,
+                    urlOrPath = localFile.absolutePath,
                     isLocalFile = true,
                     subtitleUrl = existingDownload.subtitleFilePath,
                 )
@@ -527,7 +532,7 @@ class MediaPageViewModel @Inject constructor(
                         anilistId = currentMedia.id,
                         animeTitle = currentMedia.title ?: "Anime",
                         episode = episode,
-                        videoFilePath = localPath,
+                        videoFilePath = localFile.absolutePath,
                         subtitleFilePath = existingDownload.subtitleFilePath,
                         genres = currentMedia.genres,
                     )
@@ -537,13 +542,16 @@ class MediaPageViewModel @Inject constructor(
                     anilistId = currentMedia.id,
                     animeTitle = currentMedia.title ?: "Anime",
                     episode = episode,
-                    videoFilePath = localPath,
+                    videoFilePath = localFile.absolutePath,
                     subtitleFilePath = existingDownload.subtitleFilePath,
                     genres = currentMedia.genres,
                 )
             }
             return
         }
+
+        val providerId = _streamingState.value.providerId ?: return
+        val allEps = _streamingState.value.episodesFor(audioTrack.value)
 
         viewModelScope.launch {
             _streamingState.update { it.copy(busyEpisode = episode, errorMessage = null) }

@@ -1,5 +1,20 @@
 package com.anigooli.downloads
 
+private const val METHOD_NONE = "NONE"
+private const val METHOD_AES_128 = "AES-128"
+
+/** Per-segment encryption parameters parsed from `#EXT-X-KEY`. */
+data class HlsSegmentKey(
+    /** Encryption method (for example `"AES-128"` or `"NONE"`). */
+    val method: String,
+    /** Resolved key URL, or empty when [method] is `"NONE"`. */
+    val keyUrl: String,
+    /** Optional hex string from `IV=0x...`, or null to derive IV from [mediaSequence]. */
+    val ivHex: String? = null,
+    /** Media sequence number of the segment (`#EXT-X-MEDIA-SEQUENCE` + segment index). */
+    val mediaSequence: Long = 0L,
+)
+
 /** Parsed HLS media playlist containing optional initialization segment, keys, and ordered media segments. */
 data class HlsMediaPlaylist(
     /** Optional `#EXT-X-MAP` initialization segment URL (for fragmented MP4 streams). */
@@ -12,15 +27,22 @@ data class HlsMediaPlaylist(
     val keyUrls: List<String> = emptyList(),
     /** Sum of `#EXTINF` segment durations in milliseconds, or 0 if not declared. */
     val totalDurationMs: Long = 0L,
+    /** Per-segment encryption key metadata aligned 1-to-1 with [segmentUrls]. */
+    val segmentKeys: List<HlsSegmentKey?> = emptyList(),
+    /** Optional encryption key metadata for [initSegmentUrl] when declared with an explicit IV. */
+    val initSegmentKey: HlsSegmentKey? = null,
 )
 
 /** Parses HLS `.m3u8` media playlists into absolute segment URLs. */
 object HlsPlaylistParser {
 
     private val mapUriRegex = Regex("""URI="([^"]+)"""")
+    private val keyMethodRegex = Regex("""METHOD=([^,\s]+)""")
+    private val keyIvRegex = Regex("""IV=0[xX]([0-9a-fA-F]+)""")
     private val originRegex = Regex("""^(https?://[^/]+)""", RegexOption.IGNORE_CASE)
 
     /** Parses [playlistText] resolved relative to [baseUrl]. */
+    @Suppress("LongMethod", "CyclomaticComplexMethod", "NestedBlockDepth")
     fun parseMediaPlaylist(playlistText: String, baseUrl: String): HlsMediaPlaylist {
         val normalized = playlistText.replace("\r", "")
         if (!normalized.contains("#EXTM3U")) {
@@ -37,21 +59,50 @@ object HlsPlaylistParser {
         }
 
         var initUrl: String? = null
+        var initKey: HlsSegmentKey? = null
         val segments = ArrayList<String>()
+        val segmentKeys = ArrayList<HlsSegmentKey?>()
         val keys = LinkedHashSet<String>()
         var totalDurationMs = 0L
+        var mediaSequence = 0L
+        var activeMethod = METHOD_NONE
+        var activeKeyUrl = ""
+        var activeIvHex: String? = null
+
         for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXT-X-MAP:") && initUrl == null) {
+            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                val seqStr = line.removePrefix("#EXT-X-MEDIA-SEQUENCE:").trim()
+                mediaSequence = seqStr.toLongOrNull() ?: mediaSequence
+            } else if (line.startsWith("#EXT-X-MAP:") && initUrl == null) {
                 val rawUri = mapUriRegex.find(line)?.groupValues?.getOrNull(1)
                 if (!rawUri.isNullOrBlank()) {
                     initUrl = resolveUrl(rawUri, baseUrl)
+                    if (activeMethod.equals(METHOD_AES_128, ignoreCase = true) &&
+                        activeKeyUrl.isNotEmpty() &&
+                        activeIvHex != null
+                    ) {
+                        initKey = HlsSegmentKey(
+                            method = activeMethod,
+                            keyUrl = activeKeyUrl,
+                            ivHex = activeIvHex,
+                            mediaSequence = mediaSequence,
+                        )
+                    }
                 }
             } else if (line.startsWith("#EXT-X-KEY:")) {
-                val rawUri = mapUriRegex.find(line)?.groupValues?.getOrNull(1)
-                if (!rawUri.isNullOrBlank()) {
-                    val resolvedKey = resolveUrl(rawUri, baseUrl)
+                val method = keyMethodRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                if (method.equals(METHOD_NONE, ignoreCase = true)) {
+                    activeMethod = METHOD_NONE
+                    activeKeyUrl = ""
+                    activeIvHex = null
+                } else {
+                    activeMethod = method.ifBlank { METHOD_AES_128 }
+                    val rawUri = mapUriRegex.find(line)?.groupValues?.getOrNull(1)
+                    val resolvedKey = if (!rawUri.isNullOrBlank()) resolveUrl(rawUri, baseUrl) else ""
+                    activeKeyUrl = resolvedKey
+                    activeIvHex = keyIvRegex.find(line)?.groupValues?.getOrNull(1)
                     if (resolvedKey.isNotEmpty()) keys.add(resolvedKey)
                 }
             } else if (line.startsWith("#EXTINF:")) {
@@ -61,6 +112,20 @@ object HlsPlaylistParser {
                 }
             } else if (!line.startsWith("#")) {
                 segments.add(resolveUrl(line, baseUrl))
+                val keyForSeg = if (activeMethod.equals(METHOD_AES_128, ignoreCase = true) &&
+                    activeKeyUrl.isNotEmpty()
+                ) {
+                    HlsSegmentKey(
+                        method = activeMethod,
+                        keyUrl = activeKeyUrl,
+                        ivHex = activeIvHex,
+                        mediaSequence = mediaSequence,
+                    )
+                } else {
+                    null
+                }
+                segmentKeys.add(keyForSeg)
+                mediaSequence++
             }
         }
         return HlsMediaPlaylist(
@@ -69,6 +134,8 @@ object HlsPlaylistParser {
             isMasterPlaylist = false,
             keyUrls = keys.toList(),
             totalDurationMs = totalDurationMs,
+            segmentKeys = segmentKeys,
+            initSegmentKey = initKey,
         )
     }
 

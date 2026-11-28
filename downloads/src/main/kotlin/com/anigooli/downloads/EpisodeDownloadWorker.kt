@@ -23,9 +23,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 private const val TAG = "EpisodeDownloadWorker"
 private const val CHANNEL_ID = "anigooli_downloads"
@@ -36,6 +40,14 @@ private const val PROGRESS_UPDATE_STEP = 4
 private const val HTTP_OK = 200
 private const val HTTP_PARTIAL = 206
 private const val SEGMENT_PAD_WIDTH = 5
+private const val AES_BLOCK_SIZE = 16
+private const val AES_HEX_LEN = 32
+private const val HEX_RADIX = 16
+private const val HALF_BLOCK_INDEX = 8
+private const val BYTE_MASK = 0xFFL
+private const val BITS_PER_BYTE = 8
+private const val DISCONTINUITY_DROP_THRESHOLD_US = 2_000_000L
+private const val DEFAULT_FRAME_STEP_US = 33_333L
 
 /**
  * WorkManager worker that downloads full episodes to local storage, reusing any already
@@ -43,6 +55,7 @@ private const val SEGMENT_PAD_WIDTH = 5
  * videos into RAM. Supports pause, resume, subtitles, and native audio+video muxing.
  */
 @HiltWorker
+@Suppress("TooManyFunctions")
 class EpisodeDownloadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
@@ -133,29 +146,32 @@ class EpisodeDownloadWorker @AssistedInject constructor(
             parsed = HlsPlaylistParser.parseMediaPlaylist(subText, subPlaylistUrl)
         }
         val allSegments = buildList {
-            parsed.initSegmentUrl?.let { add(it) }
-            addAll(parsed.segmentUrls)
+            parsed.initSegmentUrl?.let { add(it to parsed.initSegmentKey) }
+            parsed.segmentUrls.forEachIndexed { idx, segUrl ->
+                add(segUrl to parsed.segmentKeys.getOrNull(idx))
+            }
         }
         if (allSegments.isEmpty()) error("HLS playlist contains no media segments")
 
         val totalCount = allSegments.size
         val segFiles = ArrayList<File>(totalCount)
+        val keyCache = HashMap<String, ByteArray>()
         var bytesWritten = 0L
 
-        for ((index, segUrl) in allSegments.withIndex()) {
+        for ((index, entry) in allSegments.withIndex()) {
             if (isStopped || !currentCoroutineContext().isActive) break
+            val (segUrl, segKey) = entry
             val targetSeg = File(workDir, "seg_${index.toString().padStart(SEGMENT_PAD_WIDTH, '0')}.bin")
             val preBufferedSeg = preBufferExport.exportedSegmentsByUrl[segUrl]
-            if (!targetSeg.exists() || targetSeg.length() == 0L) {
-                if (preBufferedSeg != null && preBufferedSeg.exists() && preBufferedSeg.length() > 0L) {
-                    if (!preBufferedSeg.renameTo(targetSeg)) {
-                        preBufferedSeg.copyTo(targetSeg, overwrite = true)
-                        preBufferedSeg.delete()
-                    }
-                } else {
-                    downloadBinary(segUrl, targetSeg, entity.referer, entity.origin)
-                }
-            }
+            downloadAndDecryptSegment(
+                segUrl = segUrl,
+                targetSeg = targetSeg,
+                preBufferedSeg = preBufferedSeg,
+                segKey = segKey,
+                keyCache = keyCache,
+                referer = entity.referer,
+                origin = entity.origin,
+            )
             bytesWritten += targetSeg.length()
             segFiles.add(targetSeg)
 
@@ -287,23 +303,103 @@ class EpisodeDownloadWorker @AssistedInject constructor(
         origin: String,
     ): File? = runCatching {
         val text = fetchText(audioPlaylistUrl, referer, origin) ?: return null
-        val parsed = HlsPlaylistParser.parseMediaPlaylist(text, audioPlaylistUrl)
+        var parsed = HlsPlaylistParser.parseMediaPlaylist(text, audioPlaylistUrl)
+        if (parsed.isMasterPlaylist && parsed.segmentUrls.isNotEmpty()) {
+            val subUrl = parsed.segmentUrls.first()
+            val subText = fetchText(subUrl, referer, origin) ?: return null
+            parsed = HlsPlaylistParser.parseMediaPlaylist(subText, subUrl)
+        }
         val segs = buildList {
-            parsed.initSegmentUrl?.let { add(it) }
-            addAll(parsed.segmentUrls)
+            parsed.initSegmentUrl?.let { add(it to parsed.initSegmentKey) }
+            parsed.segmentUrls.forEachIndexed { idx, segUrl ->
+                add(segUrl to parsed.segmentKeys.getOrNull(idx))
+            }
         }
         if (segs.isEmpty()) return null
-        val files = segs.mapIndexed { idx, u ->
+        val keyCache = HashMap<String, ByteArray>()
+        val files = segs.mapIndexed { idx, (u, segKey) ->
             File(workDir, "aud_${idx.toString().padStart(SEGMENT_PAD_WIDTH, '0')}.bin").also { dst ->
-                if (!dst.exists() || dst.length() == 0L) {
-                    downloadBinary(u, dst, referer, origin)
-                }
+                downloadAndDecryptSegment(
+                    segUrl = u,
+                    targetSeg = dst,
+                    preBufferedSeg = null,
+                    segKey = segKey,
+                    keyCache = keyCache,
+                    referer = referer,
+                    origin = origin,
+                )
             }
         }
         val audioOut = File(epDir, "audio_track.ts")
         assembleSegments(files, audioOut)
         audioOut
     }.getOrNull()
+
+    @Suppress("LongParameterList")
+    private fun downloadAndDecryptSegment(
+        segUrl: String,
+        targetSeg: File,
+        preBufferedSeg: File?,
+        segKey: HlsSegmentKey?,
+        keyCache: MutableMap<String, ByteArray>,
+        referer: String,
+        origin: String,
+    ) {
+        if (targetSeg.exists() && targetSeg.length() > 0L) return
+        val activeKey = segKey?.takeIf {
+            it.method.equals("AES-128", ignoreCase = true) && it.keyUrl.isNotBlank()
+        }
+        if (activeKey == null) {
+            if (preBufferedSeg != null && preBufferedSeg.exists() && preBufferedSeg.length() > 0L) {
+                if (!preBufferedSeg.renameTo(targetSeg)) {
+                    preBufferedSeg.copyTo(targetSeg, overwrite = true)
+                    preBufferedSeg.delete()
+                }
+            } else {
+                downloadBinary(segUrl, targetSeg, referer, origin)
+            }
+            return
+        }
+
+        val encryptedBytes = if (preBufferedSeg != null && preBufferedSeg.exists() && preBufferedSeg.length() > 0L) {
+            val bytes = preBufferedSeg.readBytes()
+            preBufferedSeg.delete()
+            bytes
+        } else {
+            downloadBytes(segUrl, referer, origin)
+        }
+        val keyBytes = keyCache.getOrPut(activeKey.keyUrl) {
+            downloadBytes(activeKey.keyUrl, referer, origin)
+        }
+        val plainBytes = decryptAes128(encryptedBytes, keyBytes, resolveIvBytes(activeKey))
+        writeBytesAtomically(plainBytes, targetSeg)
+    }
+
+    private fun resolveIvBytes(segKey: HlsSegmentKey): ByteArray {
+        val hex = segKey.ivHex
+        if (!hex.isNullOrBlank()) {
+            val normalized = hex.padStart(AES_HEX_LEN, '0').takeLast(AES_HEX_LEN)
+            return ByteArray(AES_BLOCK_SIZE) { i ->
+                val idx = i * 2
+                val byteVal = normalized.substring(idx, idx + 2).toInt(HEX_RADIX)
+                byteVal.toByte()
+            }
+        }
+        val iv = ByteArray(AES_BLOCK_SIZE)
+        var seq = segKey.mediaSequence
+        for (i in (AES_BLOCK_SIZE - 1) downTo HALF_BLOCK_INDEX) {
+            iv[i] = (seq and BYTE_MASK).toByte()
+            seq = seq ushr BITS_PER_BYTE
+        }
+        return iv
+    }
+
+    private fun decryptAes128(encrypted: ByteArray, keyBytes: ByteArray, ivBytes: ByteArray): ByteArray {
+        require(keyBytes.size == AES_BLOCK_SIZE) { "Invalid AES-128 key length: ${keyBytes.size}" }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+        return cipher.doFinal(encrypted)
+    }
 
     private fun tryRemuxSingleToMp4(inputFile: File, outputFile: File): Boolean = runCatching {
         val extractor = MediaExtractor().apply { setDataSource(inputFile.absolutePath) }
@@ -340,8 +436,7 @@ class EpisodeDownloadWorker @AssistedInject constructor(
             val muxVTrack = muxer.addTrack(videoExtractor.getTrackFormat(vTrackIdx))
             val muxATrack = muxer.addTrack(audioExtractor.getTrackFormat(aTrackIdx))
             muxer.start()
-            copySamples(videoExtractor, muxer, muxVTrack)
-            copySamples(audioExtractor, muxer, muxATrack)
+            copyInterleavedTracks(videoExtractor, audioExtractor, muxer, muxVTrack, muxATrack)
             muxer.stop()
             true
         } finally {
@@ -366,44 +461,101 @@ class EpisodeDownloadWorker @AssistedInject constructor(
     ) {
         val buf = ByteBuffer.allocate(MUXER_BUFFER_BYTES)
         val info = MediaCodec.BufferInfo()
-        val lastPtsByTrack = HashMap<Int, Long>()
+        val ptsStates = HashMap<Int, TrackPtsState>()
         while (true) {
             val trackIndex = extractor.sampleTrackIndex
             if (trackIndex < 0) break
-            val sampleSize = extractor.readSampleData(buf, 0)
-            if (sampleSize < 0) break
             val muxTrack = muxTrackMap[trackIndex]
             if (muxTrack != null) {
-                val rawPts = extractor.sampleTime.coerceAtLeast(0L)
-                val prevPts = lastPtsByTrack[muxTrack]
-                val safePts = if (prevPts != null && rawPts <= prevPts) prevPts + 1L else rawPts
-                lastPtsByTrack[muxTrack] = safePts
-                info.offset = 0
-                info.size = sampleSize
-                info.presentationTimeUs = safePts
-                info.flags = extractor.sampleFlags
-                muxer.writeSampleData(muxTrack, buf, info)
+                val state = ptsStates.getOrPut(muxTrack) { TrackPtsState() }
+                writeOneSample(extractor, muxer, muxTrack, buf, info, state)
+            } else {
+                extractor.advance()
             }
-            extractor.advance()
         }
     }
 
-    private fun copySamples(extractor: MediaExtractor, muxer: MediaMuxer, muxTrackIndex: Int) {
+    private fun copyInterleavedTracks(
+        videoExtractor: MediaExtractor,
+        audioExtractor: MediaExtractor,
+        muxer: MediaMuxer,
+        muxVTrack: Int,
+        muxATrack: Int,
+    ) {
         val buf = ByteBuffer.allocate(MUXER_BUFFER_BYTES)
         val info = MediaCodec.BufferInfo()
-        var lastPts = -1L
+        val vState = TrackPtsState()
+        val aState = TrackPtsState()
         while (true) {
-            val sampleSize = extractor.readSampleData(buf, 0)
-            if (sampleSize < 0) break
-            val rawPts = extractor.sampleTime.coerceAtLeast(0L)
-            val safePts = if (rawPts <= lastPts) lastPts + 1L else rawPts
-            lastPts = safePts
+            val vHas = videoExtractor.sampleTrackIndex >= 0
+            val aHas = audioExtractor.sampleTrackIndex >= 0
+            if (!vHas && !aHas) break
+            val pickVideo = when {
+                vHas && aHas -> {
+                    vState.peekAdjusted(videoExtractor.sampleTime) <= aState.peekAdjusted(audioExtractor.sampleTime)
+                }
+                vHas -> true
+                else -> false
+            }
+            if (pickVideo) {
+                writeOneSample(videoExtractor, muxer, muxVTrack, buf, info, vState)
+            } else {
+                writeOneSample(audioExtractor, muxer, muxATrack, buf, info, aState)
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun writeOneSample(
+        extractor: MediaExtractor,
+        muxer: MediaMuxer,
+        muxTrackIndex: Int,
+        buf: ByteBuffer,
+        info: MediaCodec.BufferInfo,
+        ptsState: TrackPtsState,
+    ) {
+        val sampleSize = extractor.readSampleData(buf, 0)
+        if (sampleSize < 0) {
+            extractor.advance()
+            return
+        }
+        val adjustedPts = ptsState.commitPts(extractor.sampleTime)
+        if (adjustedPts != null) {
             info.offset = 0
             info.size = sampleSize
-            info.presentationTimeUs = safePts
+            info.presentationTimeUs = adjustedPts
             info.flags = extractor.sampleFlags
             muxer.writeSampleData(muxTrackIndex, buf, info)
-            extractor.advance()
+        }
+        extractor.advance()
+    }
+
+    private class TrackPtsState {
+        private var offsetUs: Long = 0L
+        private var maxPtsUs: Long = Long.MIN_VALUE
+
+        fun peekAdjusted(rawPtsUs: Long): Long {
+            if (rawPtsUs < 0L) return maxPtsUs.coerceAtLeast(0L)
+            return computeAdjusted(rawPtsUs).first
+        }
+
+        fun commitPts(rawPtsUs: Long): Long? {
+            if (rawPtsUs < 0L) return null
+            val (adjusted, newOffset) = computeAdjusted(rawPtsUs)
+            offsetUs = newOffset
+            if (adjusted > maxPtsUs) {
+                maxPtsUs = adjusted
+            }
+            return adjusted
+        }
+
+        private fun computeAdjusted(rawPtsUs: Long): Pair<Long, Long> {
+            val candidate = rawPtsUs + offsetUs
+            if (maxPtsUs != Long.MIN_VALUE && candidate < maxPtsUs - DISCONTINUITY_DROP_THRESHOLD_US) {
+                val nextOffset = (maxPtsUs + DEFAULT_FRAME_STEP_US) - rawPtsUs
+                return (rawPtsUs + nextOffset) to nextOffset
+            }
+            return candidate to offsetUs
         }
     }
 
@@ -443,6 +595,35 @@ class EpisodeDownloadWorker @AssistedInject constructor(
         if (origin.isNotBlank()) builder.header("Origin", origin)
         return okHttpClient.newCall(builder.build()).execute().use { resp ->
             if (resp.isSuccessful) resp.body?.string() else null
+        }
+    }
+
+    private fun downloadBytes(url: String, referer: String, origin: String): ByteArray {
+        val builder = Request.Builder().url(url).get()
+        if (referer.isNotBlank()) builder.header("Referer", referer)
+        if (origin.isNotBlank()) builder.header("Origin", origin)
+        return okHttpClient.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code} fetching $url")
+            val input = resp.body?.byteStream() ?: error("Empty body for $url")
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
+    private fun writeBytesAtomically(bytes: ByteArray, dest: File) {
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+        }
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
         }
     }
 

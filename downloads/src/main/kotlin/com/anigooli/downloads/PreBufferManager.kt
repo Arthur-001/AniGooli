@@ -588,6 +588,20 @@ class PreBufferManager @Inject constructor(
         }
     }
 
+    /** Stops any active background pre-buffer download without discarding cached slots (used for offline local playback). */
+    fun stopActivePreBuffer() {
+        activeSlotKey = null
+        scope.launch {
+            slotMutex.withLock {
+                activeJob?.cancelAndJoin()
+                activeJob = null
+                activeJobSlotKey = null
+                activeJobStreamUrl = null
+                _state.value = PreBufferState()
+            }
+        }
+    }
+
     /**
      * Starts in-memory RAM pre-buffering of [source] under [slotKey], continuing in the background
      * across UI exits while the process stays alive and evicting older slots via LRU on cap pressure.

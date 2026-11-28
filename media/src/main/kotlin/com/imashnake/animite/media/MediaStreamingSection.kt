@@ -118,8 +118,16 @@ internal fun MediaStreamingSection(
     modifier: Modifier = Modifier,
 ) {
     var selectedEpisodeForSheet by remember { mutableStateOf<String?>(null) }
-    val activeEpisodes = remember(streamingState, audioTrack) {
-        streamingState.episodesFor(audioTrack)
+    val activeEpisodes = remember(streamingState, audioTrack, downloadsByEpisode) {
+        val remote = streamingState.episodesFor(audioTrack)
+        if (remote.isNotEmpty()) {
+            remote
+        } else {
+            downloadsByEpisode.values
+                .filter { it.status == DownloadStatus.COMPLETED.name }
+                .map { it.episodeNumber }
+                .sortedBy { it.toDoubleOrNull() ?: Double.MAX_VALUE }
+        }
     }
 
     Column(

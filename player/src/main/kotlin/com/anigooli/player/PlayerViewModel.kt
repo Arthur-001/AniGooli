@@ -151,7 +151,9 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             preBufferManager.state.collect { pb ->
-                _uiState.update { it.copy(preBufferState = pb) }
+                _uiState.update { state ->
+                    if (state.isLocalFile) state else state.copy(preBufferState = pb)
+                }
             }
         }
         viewModelScope.launch {
@@ -213,6 +215,9 @@ class PlayerViewModel @Inject constructor(
             else -> 0L
         }
 
+        if (payload.isLocalFile) {
+            preBufferManager.stopActivePreBuffer()
+        }
         val bundle = payload.streamBundle
         val rawActiveSource = bundle?.selectedSource
         val sources = bundle?.sources.orEmpty()
@@ -245,12 +250,12 @@ class PlayerViewModel @Inject constructor(
             subtitlesEnabled = resolvedSubs,
             isDubFallback = bundle?.isDubFallback == true,
             targetSeekPositionMs = resumePos,
-            preBufferState = preBufferManager.state.value,
+            preBufferState = if (payload.isLocalFile) PreBufferState() else preBufferManager.state.value,
             activeSlotKey = slotKey,
             subtitleStyle = _uiState.value.subtitleStyle,
         )
 
-        if (slotKey != null && activeSource != null) {
+        if (!payload.isLocalFile && slotKey != null && activeSource != null) {
             preBufferManager.startPreBuffer(slotKey, activeSource)
         }
         loadSubtitlesForCurrentSource()
@@ -463,6 +468,7 @@ class PlayerViewModel @Inject constructor(
     /** Enqueues a local download of the active episode (video + optional subtitle), reusing pre-buffer. */
     fun downloadCurrentEpisode(includeSubtitle: Boolean = true) {
         val current = _uiState.value
+        if (current.isLocalFile) return
         val source = current.selectedSource ?: return
         val anilistId = current.anilistId ?: return
         viewModelScope.launch {
