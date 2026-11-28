@@ -228,7 +228,7 @@ class MediaPageViewModel @Inject constructor(
             orgFranchise.copy(
                 mainSeasonsAndMovies = orgFranchise.mainSeasonsAndMovies.filterNot { it.media.isHentai },
                 ovasAndSpecials = orgFranchise.ovasAndSpecials.filterNot { it.media.isHentai },
-                mangas = orgFranchise.mangas.filterNot { it.isHentai },
+                mangas = orgFranchise.mangas.filterNot { it.media.isHentai },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
