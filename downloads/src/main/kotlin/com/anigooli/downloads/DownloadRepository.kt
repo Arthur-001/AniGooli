@@ -140,6 +140,7 @@ class DownloadRepository @Inject constructor(
 
     /** Pauses an active download while preserving partial segments/chunks on disk for resume. */
     suspend fun pauseDownload(episodeId: String) = withContext(Dispatchers.IO) {
+        AppLog.i(REPO_TAG, "Paused download id=$episodeId")
         workManager.cancelUniqueWork(workName(episodeId))
         downloadDao.updateStatus(episodeId, DownloadStatus.PAUSED.name, null)
     }
@@ -151,6 +152,7 @@ class DownloadRepository @Inject constructor(
         val allowOffline = ep != null && preBufferManager.isSlotComplete(
             PreBufferPolicy.slotKey(ep.anilistId, ep.episodeNumber, ep.qualityLabel, ep.audioTrack)
         )
+        AppLog.i(REPO_TAG, "Resumed download id=$episodeId allowOffline=$allowOffline")
         scheduleWorker(episodeId, allowOffline = allowOffline)
     }
 
@@ -158,6 +160,7 @@ class DownloadRepository @Inject constructor(
     suspend fun deleteEpisode(episodeId: String) = withContext(Dispatchers.IO) {
         workManager.cancelUniqueWork(workName(episodeId))
         val ep = downloadDao.getEpisodeById(episodeId) ?: return@withContext
+        AppLog.i(REPO_TAG, "Deleting downloaded episode id=$episodeId title=${ep.animeTitle} ep=${ep.episodeNumber}")
         val safeEp = ep.episodeNumber.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
         val epDir = File(File(File(context.filesDir, "downloads"), ep.anilistId.toString()), "ep_$safeEp")
         epDir.deleteRecursively()
@@ -174,6 +177,7 @@ class DownloadRepository @Inject constructor(
     /** Deletes all downloaded and queued episodes for [anilistId] from device storage. */
     suspend fun deleteAnime(anilistId: Int) = withContext(Dispatchers.IO) {
         val episodes = downloadDao.getEpisodesForAnime(anilistId)
+        AppLog.i(REPO_TAG, "Deleting all downloads for anilistId=$anilistId count=${episodes.size}")
         episodes.forEach { workManager.cancelUniqueWork(workName(it.id)) }
         File(File(context.filesDir, "downloads"), anilistId.toString()).deleteRecursively()
         downloadDao.deleteEpisodesForAnime(anilistId)

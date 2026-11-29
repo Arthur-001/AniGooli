@@ -436,12 +436,12 @@ internal fun AniGooliSettingsSections(
             val currentMb = String.format(Locale.US, "%.2f", logStats.currentBytes / BYTES_PER_MB)
             val archiveText = if (logStats.hasArchive) {
                 val archiveMb = String.format(Locale.US, "%.2f", logStats.archiveBytes / BYTES_PER_MB)
-                " (+ $archiveMb MB older backup)"
+                " (+ $archiveMb MB rotated backups)"
             } else {
                 ""
             }
             Text(
-                text = "Current log: $currentMb MB / 10 MB$archiveText",
+                text = "Logs (${logStats.activeChannels} channels): $currentMb MB$archiveText",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

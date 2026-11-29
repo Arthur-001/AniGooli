@@ -1,6 +1,8 @@
 package com.anigooli.streaming
 
 import android.content.Context
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,8 @@ import kotlin.coroutines.resumeWithException
 private const val JIKAN_BASE_URL = "https://api.jikan.moe/v4"
 private const val JIKAN_CACHE_FILE = "jikan_metadata_cache.json"
 private const val MAX_JIKAN_CACHE_ENTRIES = 250
+private const val JIKAN_TAG = "JikanClient"
+private const val NANOS_PER_MS = 1_000_000L
 
 /** Metadata record retrieved from the public Jikan (MyAnimeList) v4 API including 18+/Ecchi/Erotica titles. */
 @Serializable
@@ -236,16 +240,20 @@ class JikanMetadataClient @Inject constructor(
         }
 
     private suspend fun get(url: String): String? = suspendCancellableCoroutine { cont ->
+        val startNs = System.nanoTime()
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("User-Agent", ExtractorConfig.DEFAULT_USER_AGENT)
             .build()
+        val endpoint = req.url.encodedPath
         val call = okHttpClient.newCall(req)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
+                    val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+                    AppLog.w(LogChannel.API, JIKAN_TAG, "GET $endpoint failed (${ms}ms): ${e.message}", e)
                     if (cont.isActive) {
                         cont.resumeWithException(e)
                     }
@@ -253,12 +261,20 @@ class JikanMetadataClient @Inject constructor(
 
                 override fun onResponse(call: Call, response: Response) {
                     response.use { resp ->
+                        val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
                         try {
-                            val result = if (!resp.isSuccessful) null else resp.body?.string()
+                            val result = if (!resp.isSuccessful) {
+                                AppLog.w(LogChannel.API, JIKAN_TAG, "GET $endpoint -> HTTP ${resp.code} (${ms}ms)")
+                                null
+                            } else {
+                                AppLog.i(LogChannel.API, JIKAN_TAG, "GET $endpoint -> HTTP ${resp.code} (${ms}ms)")
+                                resp.body?.string()
+                            }
                             if (cont.isActive) {
                                 cont.resume(result)
                             }
                         } catch (e: IOException) {
+                            AppLog.w(LogChannel.API, JIKAN_TAG, "GET $endpoint read failed (${ms}ms): ${e.message}", e)
                             if (cont.isActive) {
                                 cont.resumeWithException(e)
                             }

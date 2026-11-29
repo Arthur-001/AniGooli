@@ -140,111 +140,142 @@ class SettingsViewModel @Inject constructor(
         refreshCacheSize()
     }
 
+    private fun logSetting(name: String, value: Any?) {
+        AppLog.i("SettingsViewModel", "Setting changed: $name=$value")
+    }
+
     fun updateProfileColor(profileColor: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("profileColor", profileColor)
         userRepository.updateUser(profileColor = profileColor).collect {
             preferencesRepository.setProfileColor(it.getOrNull()?.options?.profileColor)
         }
     }
 
     fun updateScoreFormat(scoreFormat: ScoreFormat) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("scoreFormat", scoreFormat.name)
         userRepository.updateUser(scoreFormat = scoreFormat).collect {
             preferencesRepository.setScoreFormat(it.getOrNull()?.mediaListOptions?.scoreFormat?.name)
         }
     }
 
     fun setTheme(theme: Theme) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("theme", theme.name)
         preferencesRepository.setTheme(theme.name)
     }
     fun setUseSystemColorScheme(useSystemColorScheme: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("useSystemColorScheme", useSystemColorScheme)
         preferencesRepository.setUseSystemColorScheme(useSystemColorScheme)
     }
 
     fun setIsAmoled(isAmoled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("isAmoled", isAmoled)
         preferencesRepository.setIsAmoled(isAmoled)
     }
 
     fun setDensity(density: Density) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("density", density.name)
         preferencesRepository.setDensity(density.name)
     }
 
     fun setIsNsfwEnabled(isNsfwEnabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("isNsfwEnabled", isNsfwEnabled)
         preferencesRepository.setIsNsfwEnabled(isNsfwEnabled)
     }
 
     fun setAllowHentai(allowHentai: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("allowHentai", allowHentai)
         preferencesRepository.setAllowHentai(allowHentai)
     }
 
     fun setLanguage(language: Media.Language) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("language", language.name)
         preferencesRepository.setLanguage(language.name)
     }
 
     fun setListSize(listSize: Int) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("listSize", listSize)
         preferencesRepository.setListSize(listSize)
     }
 
     fun setShowUserDescription(showUserDescription: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("showUserDescription", showUserDescription)
         preferencesRepository.setShowUserDescription(showUserDescription)
     }
 
     fun setUseProfileColor(useProfileColor: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("useProfileColor", useProfileColor)
         preferencesRepository.setUseProfileColor(useProfileColor)
     }
 
     fun setUseExpressiveProgressIndicator(useExpressiveProgressIndicator: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("useExpressiveProgressIndicator", useExpressiveProgressIndicator)
         preferencesRepository.setUseExpressiveProgressIndicator(useExpressiveProgressIndicator)
     }
 
     fun setDevOptions(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("devOptionsEnabled", enabled)
         preferencesRepository.setDevOptionsEnabled(enabled)
     }
 
     fun setDayHour(dayHour: Float?) = viewModelScope.launch(Dispatchers.IO) {
-        preferencesRepository.setDayHour(dayHour?.coerceIn(0f, 23f))
+        val clamped = dayHour?.coerceIn(0f, 23f)
+        logSetting("dayHour", clamped)
+        preferencesRepository.setDayHour(clamped)
     }
 
     fun setAnimeListsIndices(from: Int, to: Int) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("animeListsReorder", "$from->$to")
         preferencesRepository.setAnimeListsIndices(from, to)
     }
 
     fun toggleAnimeList(index: Int) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("toggleAnimeList", index)
         preferencesRepository.toggleAnimeList(index)
     }
 
     fun resetAnimeLists() = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("resetAnimeLists", "reset")
         preferencesRepository.resetAnimeLists()
     }
 
     fun setMangaListsIndices(from: Int, to: Int) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("mangaListsReorder", "$from->$to")
         preferencesRepository.setMangaListsIndices(from, to)
     }
 
     fun toggleMangaList(index: Int) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("toggleMangaList", index)
         preferencesRepository.toggleMangaList(index)
     }
 
     fun resetMangaLists() = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("resetMangaLists", "reset")
         preferencesRepository.resetMangaLists()
     }
 
     fun setDefaultStreamQuality(quality: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("defaultStreamQuality", quality)
         preferencesRepository.setDefaultStreamQuality(quality)
     }
 
     fun setDefaultAudioTrack(track: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("defaultAudioTrack", track)
         preferencesRepository.setDefaultAudioTrack(track)
     }
 
     fun setDefaultSubtitlesEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("defaultSubtitlesEnabled", enabled)
         preferencesRepository.setDefaultSubtitlesEnabled(enabled)
     }
 
     /** Persists whether anime reaching 65% active watch time are automatically added to My List. */
     fun setAutoAddWatchedToMyList(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("autoAddWatchedToMyList", enabled)
         preferencesRepository.setAutoAddWatchedToMyList(enabled)
     }
 
     fun setPreferredPlayer(player: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("preferredPlayer", player)
         preferencesRepository.setPreferredPlayer(player)
     }
 
@@ -272,6 +303,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setExtractorAutoUpdateEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("extractorAutoUpdateEnabled", enabled)
         preferencesRepository.setExtractorAutoUpdateEnabled(enabled)
     }
 
@@ -280,14 +312,18 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun updateExtractorNow() = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("updateExtractorNow", "triggered")
         _isUpdatingExtractor.value = true
         runCatching {
             _extractorStatus.value = streamingRepository.refreshExtractor(force = true)
+        }.onFailure { err ->
+            AppLog.e("SettingsViewModel", "Manual extractor update failed: ${err.message}", err)
         }
         _isUpdatingExtractor.value = false
     }
 
     fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("notificationsEnabled", enabled)
         preferencesRepository.setNotificationsEnabled(enabled)
         releaseScheduler.syncSchedule()
     }
@@ -297,28 +333,34 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setNotifyEpisodes(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("notifyEpisodes", enabled)
         preferencesRepository.setNotifyEpisodes(enabled)
     }
 
     fun setNotifySeasonsMovies(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("notifySeasonsMovies", enabled)
         preferencesRepository.setNotifySeasonsMovies(enabled)
     }
 
     fun setNotifyOvas(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("notifyOvas", enabled)
         preferencesRepository.setNotifyOvas(enabled)
     }
 
     fun setNotifyMangas(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("notifyMangas", enabled)
         preferencesRepository.setNotifyMangas(enabled)
     }
 
     /** Updates the global media card size preference across Anime, Manga, and Explore. */
     fun setMediaCardSize(size: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("mediaCardSize", size)
         preferencesRepository.setMediaCardSize(size)
     }
 
     /** Updates the global default anime censorship version preference. */
     fun setDefaultCensorshipVersion(version: String) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("defaultCensorshipVersion", version)
         preferencesRepository.setDefaultCensorshipVersion(version)
     }
 
@@ -326,6 +368,7 @@ class SettingsViewModel @Inject constructor(
     fun checkForAppUpdateIfNeeded(currentVersion: String) = viewModelScope.launch(Dispatchers.IO) {
         val result = appUpdateChecker.checkForUpdate(currentVersion, force = false)
         if (result is AppUpdateCheckResult.UpdateAvailable) {
+            AppLog.i("SettingsViewModel", "Auto update check found ${result.info.versionTag}")
             _availableAppUpdate.value = result.info
         }
     }
@@ -333,17 +376,21 @@ class SettingsViewModel @Inject constructor(
     /** Manually checks GitHub Releases for a newer app version from Settings. */
     fun checkForAppUpdateNow(currentVersion: String) = viewModelScope.launch(Dispatchers.IO) {
         if (_isCheckingAppUpdate.value) return@launch
+        logSetting("checkForAppUpdateNow", currentVersion)
         _isCheckingAppUpdate.value = true
         _appUpdateStatusMessage.value = null
         when (val result = appUpdateChecker.checkForUpdate(currentVersion, force = true)) {
             is AppUpdateCheckResult.UpdateAvailable -> {
+                AppLog.i("SettingsViewModel", "Manual update check found ${result.info.versionTag}")
                 _availableAppUpdate.value = result.info
                 _appUpdateStatusMessage.value = "Update available: ${result.info.versionTag}"
             }
             is AppUpdateCheckResult.UpToDate -> {
+                AppLog.i("SettingsViewModel", "Manual update check up-to-date (v$currentVersion)")
                 _appUpdateStatusMessage.value = "You are on the latest version (v$currentVersion)"
             }
             is AppUpdateCheckResult.Error -> {
+                AppLog.w("SettingsViewModel", "Manual update check failed: ${result.message}")
                 _appUpdateStatusMessage.value = "Update check failed: ${result.message}"
             }
             AppUpdateCheckResult.Skipped -> Unit
@@ -358,6 +405,7 @@ class SettingsViewModel @Inject constructor(
 
     /** Enables or pauses non-fatal debugging logs. */
     fun setDebuggingLogsEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        logSetting("debuggingLogsEnabled", enabled)
         appLogger.isEnabled = enabled
         preferencesRepository.setDebuggingLogsEnabled(enabled)
     }
@@ -367,20 +415,22 @@ class SettingsViewModel @Inject constructor(
         appLogger.getLogStats()
     }
 
-    /** Saves a single merged log file into Downloads/AniGooli/. */
+    /** Saves a `.zip` archive of all channel logs into `Downloads/AniGooli/`. */
     fun downloadLogs(context: Context, onResult: (Result<String>) -> Unit) =
         viewModelScope.launch(Dispatchers.IO) {
-            val result = appLogger.saveMergedLogToDownloads(context)
-            result.onFailure { AppLog.e("SettingsViewModel", "Failed to download logs: ${it.message}", it) }
+            AppLog.i("SettingsViewModel", "User requested zipped logs download")
+            val result = appLogger.saveLogsZipToDownloads(context)
+            result.onFailure { AppLog.e("SettingsViewModel", "Failed to download logs zip: ${it.message}", it) }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 onResult(result)
             }
         }
 
-    /** Exports a single merged log file and launches the Android Sharesheet via FileProvider. */
+    /** Exports a `.zip` archive of all channel logs and launches the Android Sharesheet via FileProvider. */
     fun shareLogs(context: Context, onError: (Throwable) -> Unit) =
         viewModelScope.launch(Dispatchers.IO) {
-            appLogger.exportMergedLogToCache(context)
+            AppLog.i("SettingsViewModel", "User requested zipped logs share")
+            appLogger.exportLogsZipToCache(context)
                 .onSuccess { file ->
                     val uri = FileProvider.getUriForFile(
                         context,
@@ -388,9 +438,9 @@ class SettingsViewModel @Inject constructor(
                         file,
                     )
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
+                        type = "application/zip"
                         putExtra(Intent.EXTRA_STREAM, uri)
-                        putExtra(Intent.EXTRA_SUBJECT, "AniGooli Debugging Logs")
+                        putExtra(Intent.EXTRA_SUBJECT, "AniGooli Debugging Logs (.zip)")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -398,16 +448,17 @@ class SettingsViewModel @Inject constructor(
                     }
                 }
                 .onFailure { err ->
-                    AppLog.e("SettingsViewModel", "Failed to share logs: ${err.message}", err)
+                    AppLog.e("SettingsViewModel", "Failed to share logs zip: ${err.message}", err)
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         onError(err)
                     }
                 }
         }
 
-    /** Permanently deletes current and archive log files. */
+    /** Permanently deletes all channel log files and rotated archives. */
     fun clearLogs(onDone: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
         appLogger.clearLogs()
+        AppLog.i("SettingsViewModel", "User cleared all debugging logs")
         kotlinx.coroutines.withContext(Dispatchers.Main) {
             onDone()
         }

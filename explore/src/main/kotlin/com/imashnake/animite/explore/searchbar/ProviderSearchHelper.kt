@@ -1,6 +1,7 @@
 package com.imashnake.animite.explore.searchbar
 
 import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import com.anigooli.streaming.Hanime1Parser
 import com.anigooli.streaming.HentaiStreamParser
 import com.anigooli.streaming.HentaimamaParser
@@ -193,19 +194,34 @@ class ProviderSearchHelper internal constructor(
         val cachedEntry = if (cacheResult) getCachedEntry(trimmed, allowHentai) else null
         val isCacheFresh = cachedEntry != null && (clockMs() - cachedEntry.cachedAtMs) < SEARCH_CACHE_TTL_MS
         if (!forceRefresh && isCacheFresh && cachedEntry != null) {
+            AppLog.i(
+                LogChannel.SEARCH,
+                "ProviderSearch",
+                "Cache hit query='$trimmed' results=${cachedEntry.results.size} (0ms)",
+            )
             send(SearchProgress(results = cachedEntry.results, isSearching = false))
             return@channelFlow
         }
 
+        val searchStartMs = clockMs()
+        AppLog.i(
+            LogChannel.SEARCH,
+            "ProviderSearch",
+            "Anime search started: query='$trimmed' allowHentai=$allowHentai forceRefresh=$forceRefresh",
+        )
         val initialResults = cachedEntry?.results ?: persistentListOf()
         send(SearchProgress(results = initialResults, isSearching = true))
 
         val stateLock = Mutex()
         var anilistPage: Page<Media.Medium>? = null
         var anilistFailed = false
+        var anilistMs = -1L
         val providerItems = ArrayList<ProviderAnime>()
         val seenProviderIds = HashSet<String>()
+        var providerMs = -1L
         var jikanItems: List<JikanAnimeInfo> = emptyList()
+        var jikanMs = -1L
+        var firstResultMs = -1L
         var pendingSources = TOTAL_PARALLEL_SOURCES
         var lastEmittedIds: List<Int>? = initialResults.map { it.id }.takeIf { it.isNotEmpty() }
 
@@ -213,14 +229,18 @@ class ProviderSearchHelper internal constructor(
             newAnilistPage: Page<Media.Medium>? = null,
             hasAnilist: Boolean = false,
             anilistError: Boolean = false,
+            anilistDurationMs: Long = -1L,
             appendProviders: List<ProviderAnime>? = null,
+            providerDurationMs: Long = -1L,
             newJikan: List<JikanAnimeInfo>? = null,
+            jikanDurationMs: Long = -1L,
             decrementPending: Boolean = true,
         ) {
             stateLock.withLock {
                 if (hasAnilist) {
                     anilistPage = newAnilistPage
                     anilistFailed = anilistError
+                    if (anilistDurationMs >= 0L) anilistMs = anilistDurationMs
                 }
                 if (appendProviders != null) {
                     for (item in appendProviders) {
@@ -229,7 +249,11 @@ class ProviderSearchHelper internal constructor(
                         }
                     }
                 }
-                if (newJikan != null) jikanItems = newJikan
+                if (providerDurationMs >= 0L) providerMs = providerDurationMs
+                if (newJikan != null) {
+                    jikanItems = newJikan
+                }
+                if (jikanDurationMs >= 0L) jikanMs = jikanDurationMs
                 if (decrementPending) pendingSources -= 1
 
                 val ranked = buildMergedAndRanked(
@@ -239,11 +263,25 @@ class ProviderSearchHelper internal constructor(
                     jikanItems = jikanItems,
                     allowHentai = allowHentai,
                 )
+                if (firstResultMs < 0L && ranked.isNotEmpty()) {
+                    firstResultMs = (clockMs() - searchStartMs).coerceAtLeast(0L)
+                }
                 val stillSearching = pendingSources > 0
                 val currentIds = ranked.map { it.id }
                 val shouldEmit = currentIds != lastEmittedIds || !stillSearching
                 if (!stillSearching && cacheResult && ranked.isNotEmpty()) {
                     putCachedResults(trimmed, ranked, allowHentai = allowHentai)
+                }
+                if (!stillSearching) {
+                    val totalMs = (clockMs() - searchStartMs).coerceAtLeast(0L)
+                    AppLog.i(
+                        LogChannel.SEARCH,
+                        "ProviderSearch",
+                        "Anime search done query='$trimmed' total=${totalMs}ms firstResult=${firstResultMs}ms " +
+                            "merged=${ranked.size} | anilist=${anilistPage?.list?.size ?: 0}(${anilistMs}ms," +
+                            "err=$anilistFailed) providers=${providerItems.size}(${providerMs}ms) " +
+                            "jikan=${jikanItems.size}(${jikanMs}ms)",
+                    )
                 }
                 if (shouldEmit) {
                     lastEmittedIds = currentIds
@@ -260,21 +298,35 @@ class ProviderSearchHelper internal constructor(
         }
 
         launch {
+            val t0 = clockMs()
             var fetched: Page<Media.Medium>? = null
             var failed = false
             try {
                 fetched = withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) { fetchAnilist() }
-                if (fetched == null) failed = true
+                if (fetched == null) {
+                    failed = true
+                    AppLog.w(
+                        LogChannel.SEARCH,
+                        "ProviderSearch",
+                        "AniList anime search timed out or returned null for '$trimmed' (${clockMs() - t0}ms)",
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
-                AppLog.e("ProviderSearch", "AniList anime search failed for '$trimmed': ${e.message}", e)
+                AppLog.e(LogChannel.SEARCH, "ProviderSearch", "AniList anime search failed for '$trimmed': ${e.message}", e)
                 failed = true
             }
-            publishUpdate(newAnilistPage = fetched, hasAnilist = true, anilistError = failed)
+            publishUpdate(
+                newAnilistPage = fetched,
+                hasAnilist = true,
+                anilistError = failed,
+                anilistDurationMs = (clockMs() - t0).coerceAtLeast(0L),
+            )
         }
 
         launch {
+            val t0 = clockMs()
             try {
                 withTimeoutOrNull(FALLBACK_SEARCH_TIMEOUT_MS) {
                     providerStreamFetcher(trimmed, allowHentai).collect { batch ->
@@ -286,16 +338,23 @@ class ProviderSearchHelper internal constructor(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
-                AppLog.w("ProviderSearch", "Provider stream search error: ${e.message}", e)
+                AppLog.w(LogChannel.SEARCH, "ProviderSearch", "Provider stream search error: ${e.message}", e)
             }
-            publishUpdate(decrementPending = true)
+            publishUpdate(
+                providerDurationMs = (clockMs() - t0).coerceAtLeast(0L),
+                decrementPending = true,
+            )
         }
 
         launch {
+            val t0 = clockMs()
             val jikan = safeFetch(FALLBACK_SEARCH_TIMEOUT_MS) {
                 jikanFetcher(trimmed)
             }
-            publishUpdate(newJikan = jikan)
+            publishUpdate(
+                newJikan = jikan,
+                jikanDurationMs = (clockMs() - t0).coerceAtLeast(0L),
+            )
         }
     }
 

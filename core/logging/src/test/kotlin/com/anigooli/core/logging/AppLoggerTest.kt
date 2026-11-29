@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.zip.ZipInputStream
 
 class AppLoggerTest {
 
@@ -26,52 +27,76 @@ class AppLoggerTest {
     }
 
     @Test
-    fun rotationKeepsOneArchiveAndMergesInOrder() {
+    fun channelRotationAndZipExportIncludeAllLogs() {
         val logDir = tempFolder.newFolder("logs")
         val logger = AppLogger(
             logDir = logDir,
             headerProvider = { "HEADER\n" },
             maxFileSizeBytes = 350L,
         )
-        logger.initialize("1.9.0", 34)
+        logger.initialize("1.12.0", 50)
 
         repeat(6) { idx ->
-            logger.log(LogLevel.INFO, "Test", "event-$idx-payload-padding-to-trigger-rollover")
+            logger.log(
+                level = LogLevel.INFO,
+                tag = "AniListApi",
+                message = "api-event-$idx-payload-padding-to-trigger-rollover",
+                channel = LogChannel.API,
+            )
         }
+        logger.log(
+            level = LogLevel.INFO,
+            tag = "ProviderSearch",
+            message = "search-event-ok",
+            channel = LogChannel.SEARCH,
+        )
         logger.flushSync()
 
-        val current = File(logDir, "anigooli.log")
-        val archive = File(logDir, "anigooli.log.1")
-        assertTrue(current.exists())
-        assertTrue(archive.exists())
-        assertEquals(2, logDir.listFiles()?.size)
+        assertTrue(File(logDir, "api.log").exists())
+        assertTrue(File(logDir, "api.log.1").exists())
+        assertTrue(File(logDir, "search.log").exists())
 
-        val merged = tempFolder.newFile("merged.log")
-        logger.writeMergedLogsToFile(merged)
-        val mergedText = merged.readText()
-        assertTrue(mergedText.contains("event-0-"))
-        assertTrue(mergedText.contains("event-5-"))
-        assertTrue(mergedText.indexOf("event-0-") < mergedText.indexOf("event-5-"))
+        val zipFile = tempFolder.newFile("logs.zip")
+        logger.writeLogsZipToFile(zipFile)
+
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(zipFile.inputStream()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        assertTrue(entries.containsKey("device-info.txt"))
+        assertTrue(entries.containsKey("api.log"))
+        assertTrue(entries.containsKey("api.log.1"))
+        assertTrue(entries.containsKey("search.log"))
+        assertTrue(entries["api.log.1"].orEmpty().contains("api-event-0-"))
+        assertTrue(entries["api.log"].orEmpty().contains("api-event-5-"))
+        assertTrue(entries["search.log"].orEmpty().contains("search-event-ok"))
     }
 
     @Test
-    fun clearLogsDeletesArchiveAndResetsCurrent() {
+    fun clearLogsDeletesAllChannelsAndArchives() {
         val logDir = tempFolder.newFolder("logs_clear")
         val logger = AppLogger(
             logDir = logDir,
             headerProvider = { "HEADER\n" },
             maxFileSizeBytes = 150L,
         )
-        logger.initialize("1.9.0", 34)
+        logger.initialize("1.12.0", 50)
         repeat(10) { idx ->
-            logger.log(LogLevel.ERROR, "Test", "error-$idx-padding-for-rollover")
+            logger.log(LogLevel.ERROR, "PlayerTelemetry", "error-$idx-padding-for-rollover")
         }
         logger.flushSync()
-        assertTrue(File(logDir, "anigooli.log.1").exists())
+        assertTrue(File(logDir, "player.log.1").exists())
 
         logger.clearLogs()
         val stats = logger.getLogStats()
         assertFalse(stats.hasArchive)
-        assertEquals("HEADER\n", File(logDir, "anigooli.log").readText())
+        assertEquals(0L, stats.totalBytes)
+        assertEquals(0, stats.activeChannels)
     }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import com.imashnake.animite.api.anilist.AnilistSearchRepository
 import com.imashnake.animite.api.anilist.sanitize.media.Media
 import com.imashnake.animite.api.anilist.sanitize.media.Page
@@ -131,11 +132,17 @@ class SearchViewModel @Inject constructor(
         val cacheKey = "${mediaType.name}:$query"
         val cached = providerSearchHelper.getCachedResults(cacheKey, allowHentai = allowHentai)
         if (cached != null) {
+            AppLog.i(
+                LogChannel.SEARCH,
+                "SearchViewModel",
+                "Cache hit type=${mediaType.name} query='$query' results=${cached.size} (0ms)",
+            )
             emit(SearchProgress(results = cached, isSearching = false))
             return@flow
         }
         emit(SearchProgress(results = persistentListOf(), isSearching = true))
-        AppLog.i("SearchViewModel", "Search started: type=${mediaType.name}, query='$query'")
+        val startMs = System.currentTimeMillis()
+        AppLog.i(LogChannel.SEARCH, "SearchViewModel", "Search started: type=${mediaType.name}, query='$query'")
         var hasError = false
         val anilistList = withTimeoutOrNull(ANILIST_SEARCH_TIMEOUT_MS) {
             try {
@@ -149,12 +156,18 @@ class SearchViewModel @Inject constructor(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
-                AppLog.e("SearchViewModel", "Non-anime search failed for '$query': ${e.message}", e)
+                AppLog.e(LogChannel.SEARCH, "SearchViewModel", "Non-anime search failed for '$query': ${e.message}", e)
                 hasError = true
                 null
             }
         }
         val ranked = providerSearchHelper.rankByRelevance(query, anilistList.orEmpty())
+        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        AppLog.i(
+            LogChannel.SEARCH,
+            "SearchViewModel",
+            "Search done type=${mediaType.name} query='$query' results=${ranked.size} (${elapsedMs}ms, err=$hasError)",
+        )
         if (ranked.isNotEmpty()) {
             providerSearchHelper.putCachedResults(cacheKey, ranked, allowHentai = allowHentai)
         }

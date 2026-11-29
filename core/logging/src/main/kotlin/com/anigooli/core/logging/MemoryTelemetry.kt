@@ -3,6 +3,7 @@ package com.anigooli.core.logging
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Debug
+import java.io.File
 import java.util.Locale
 
 private const val BYTES_PER_MB = 1024L * 1024L
@@ -57,7 +58,24 @@ data class MemorySnapshot(
     }
 }
 
-/** Captures lightweight process and system memory telemetry for diagnostics and crash logs. */
+/** Disk storage allocation breakdown for the app's internal and cache directories. */
+data class AppStorageSnapshot(
+    val filesBytes: Long,
+    val cacheBytes: Long,
+    val downloadsBytes: Long,
+    val preBufferBytes: Long,
+    val logsBytes: Long,
+) {
+    val totalBytes: Long get() = filesBytes + cacheBytes
+
+    fun formatCompact(): String {
+        fun mb(bytes: Long): String = String.format(Locale.US, "%.1f", bytes / BYTES_PER_MB_DOUBLE)
+        return "diskTotal=${mb(totalBytes)}MB (files=${mb(filesBytes)}MB cache=${mb(cacheBytes)}MB " +
+            "downloads=${mb(downloadsBytes)}MB preBuf=${mb(preBufferBytes)}MB logs=${mb(logsBytes)}MB)"
+    }
+}
+
+/** Captures lightweight process, system memory, and app disk allocation telemetry. */
 object MemoryTelemetry {
 
     /**
@@ -105,8 +123,31 @@ object MemoryTelemetry {
         }
     }
 
+    /** Captures app disk storage allocation across internal files, cache, downloads, pre-buffer, and logs. */
+    fun captureStorage(context: Context): AppStorageSnapshot {
+        val filesBytes = directorySizeBytes(context.filesDir)
+        val cacheBytes = directorySizeBytes(context.cacheDir)
+        val downloadsBytes = directorySizeBytes(File(context.filesDir, "downloads"))
+        val preBufferBytes = directorySizeBytes(File(context.cacheDir, "prebuffer"))
+        val logsBytes = directorySizeBytes(File(context.filesDir, "logs"))
+        return AppStorageSnapshot(
+            filesBytes = filesBytes,
+            cacheBytes = cacheBytes,
+            downloadsBytes = downloadsBytes,
+            preBufferBytes = preBufferBytes,
+            logsBytes = logsBytes,
+        )
+    }
+
     /** Convenience helper returning a formatted compact memory summary string. */
     fun formatMemorySummary(context: Context, preBufferCacheBytes: Long = 0L): String =
         runCatching { capture(context, preBufferCacheBytes).formatCompact() }
             .getOrElse { captureLightweight(preBufferCacheBytes).formatCompact() }
+
+    private fun directorySizeBytes(root: File): Long {
+        if (!root.exists()) return 0L
+        return root.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    }
 }

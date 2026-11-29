@@ -11,9 +11,12 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.util.DebugLogger
+import com.anigooli.core.logging.AnrWatchdog
 import com.anigooli.core.logging.AppLog
 import com.anigooli.core.logging.AppLogger
 import com.anigooli.core.logging.CrashHandler
+import com.anigooli.core.logging.ExitReasonMonitor
+import com.anigooli.core.logging.MemoryMonitor
 import com.anigooli.core.logging.MemoryTelemetry
 import com.anigooli.notifications.ReleaseScheduler
 import com.anigooli.streaming.StreamingRepository
@@ -62,6 +65,9 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
         super.onCreate()
         appLogger.initialize(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         CrashHandler.install()
+        ExitReasonMonitor.reportHistoricalExits(this)
+        AnrWatchdog.start()
+        MemoryMonitor.start(this, appScope)
         AppLog.i(
             TAG,
             "App started: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) " +

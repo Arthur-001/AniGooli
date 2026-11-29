@@ -1,6 +1,6 @@
 package com.anigooli.player
 
-import android.util.Log
+import com.anigooli.core.logging.AppLog
 import com.anigooli.downloads.HlsPlaylistParser
 import com.anigooli.streaming.ExtractorConfig
 import okhttp3.OkHttpClient
@@ -155,7 +155,7 @@ class LocalHeaderProxy @Inject constructor(
                 val (token, entry, upstreamUrl) = resolved
                 forwardRequest(token, entry, upstreamUrl, rangeHeader, isHead, out)
             }.onFailure { err ->
-                Log.d(TAG, "Proxy client closed: ${err.message}")
+                AppLog.w(TAG, "Proxy client connection error: ${err.message}")
             }
         }
     }

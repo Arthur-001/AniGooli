@@ -5,6 +5,8 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -38,6 +40,9 @@ private const val CF_CHALLENGE_TITLE = "just a moment"
 private const val WEBVIEW_TIMEOUT_MS = 12_000L
 private const val WEBVIEW_POLL_MS = 500L
 private const val MIN_POLL_ATTEMPTS_BEFORE_DOM = 3
+private const val SLOW_HTTP_MS = 2_000L
+private const val NANOS_PER_MS = 1_000_000L
+private const val CF_TAG = "CloudflareHttp"
 
 /** Result of an HTTP GET fetch, potentially resolved through Cloudflare bypass. */
 data class HttpFetchResult(
@@ -93,19 +98,39 @@ class CloudflareAwareHttpClient @Inject constructor(
         headers: Map<String, String> = emptyMap(),
         allowCloudflareBypass: Boolean = true,
     ): HttpFetchResult = withContext(Dispatchers.IO) {
+        val startNs = System.nanoTime()
         val requestBuilder = Request.Builder().url(url).get()
         headers.forEach { (k, v) -> requestBuilder.header(k, v) }
-        val (code, body) = executeCancellable(requestBuilder.build())
+        val built = requestBuilder.build()
+        val endpoint = "${built.url.host}${built.url.encodedPath}"
+        val (code, body) = try {
+            executeCancellable(built)
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+            AppLog.e(LogChannel.API, CF_TAG, "GET $endpoint failed (${ms}ms): ${e.message}", e)
+            throw e
+        }
 
         val isCloudflareBlock = (code == HTTP_FORBIDDEN || code == HTTP_SERVICE_UNAVAILABLE) ||
             body.contains(CF_CHALLENGE_TITLE, ignoreCase = true)
 
         if (isCloudflareBlock && allowCloudflareBypass) {
+            AppLog.w(LogChannel.API, CF_TAG, "Cloudflare challenge ($code) on $endpoint; trying WebView bypass")
             val userAgent = headers["User-Agent"] ?: ExtractorConfig.DEFAULT_USER_AGENT
             val resolvedHtml = fetchViaHiddenWebView(url, userAgent)
             if (!resolvedHtml.isNullOrBlank()) {
+                val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+                AppLog.i(LogChannel.API, CF_TAG, "GET $endpoint via WebView 200 (${ms}ms, ${resolvedHtml.length}B)")
                 return@withContext HttpFetchResult(statusCode = HTTP_OK, body = resolvedHtml)
             }
+        }
+        val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+        if (code !in HTTP_OK..HTTP_OK_MAX) {
+            AppLog.w(LogChannel.API, CF_TAG, "GET $endpoint -> HTTP $code (${ms}ms, ${body.length}B)")
+        } else if (ms >= SLOW_HTTP_MS) {
+            AppLog.w(LogChannel.API, CF_TAG, "SLOW GET $endpoint -> HTTP $code (${ms}ms, ${body.length}B)")
+        } else {
+            AppLog.i(LogChannel.API, CF_TAG, "GET $endpoint -> HTTP $code (${ms}ms)")
         }
         if (code !in HTTP_OK..HTTP_OK_MAX && body.isBlank()) {
             throw IOException("HTTP $code from $url")
@@ -119,11 +144,26 @@ class CloudflareAwareHttpClient @Inject constructor(
         formParams: Map<String, String>,
         headers: Map<String, String> = emptyMap(),
     ): HttpFetchResult = withContext(Dispatchers.IO) {
+        val startNs = System.nanoTime()
         val formBuilder = FormBody.Builder()
         formParams.forEach { (k, v) -> formBuilder.add(k, v) }
         val requestBuilder = Request.Builder().url(url).post(formBuilder.build())
         headers.forEach { (k, v) -> requestBuilder.header(k, v) }
-        val (code, body) = executeCancellable(requestBuilder.build())
+        val built = requestBuilder.build()
+        val endpoint = "${built.url.host}${built.url.encodedPath}"
+        val (code, body) = try {
+            executeCancellable(built)
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+            AppLog.e(LogChannel.API, CF_TAG, "POST $endpoint failed (${ms}ms): ${e.message}", e)
+            throw e
+        }
+        val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
+        if (code !in HTTP_OK..HTTP_OK_MAX) {
+            AppLog.w(LogChannel.API, CF_TAG, "POST $endpoint -> HTTP $code (${ms}ms)")
+        } else {
+            AppLog.i(LogChannel.API, CF_TAG, "POST $endpoint -> HTTP $code (${ms}ms)")
+        }
         if (code !in HTTP_OK..HTTP_OK_MAX && body.isBlank()) {
             throw IOException("HTTP $code from $url")
         }

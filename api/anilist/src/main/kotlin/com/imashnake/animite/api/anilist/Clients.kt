@@ -1,6 +1,7 @@
 package com.imashnake.animite.api.anilist
 
 import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import com.apollographql.apollo.ApolloClient
 import com.apollographql.apollo.api.http.HttpRequest
 import com.apollographql.apollo.api.http.HttpResponse
@@ -44,6 +45,9 @@ private val aniListRefererInterceptor = object : HttpInterceptor {
     }
 }
 
+private const val SLOW_API_THRESHOLD_MS = 2_000L
+private const val NANOS_PER_MS = 1_000_000L
+
 private val aniListLoggingInterceptor = object : HttpInterceptor {
     override suspend fun intercept(
         request: HttpRequest,
@@ -51,16 +55,44 @@ private val aniListLoggingInterceptor = object : HttpInterceptor {
     ): HttpResponse {
         val opName = request.headers.firstOrNull { it.name.equals("X-APOLLO-OPERATION-NAME", ignoreCase = true) }
             ?.value ?: "GraphQL"
+        val startNs = System.nanoTime()
         return try {
             val response = chain.proceed(request)
-            if (response.statusCode !in 200..299) {
-                AppLog.e("AniListApi", "HTTP ${response.statusCode} for $opName")
+            val latencyMs = (System.nanoTime() - startNs) / NANOS_PER_MS
+            when {
+                response.statusCode !in 200..299 -> {
+                    AppLog.e(
+                        LogChannel.API,
+                        "AniListApi",
+                        "HTTP ${response.statusCode} for $opName (${latencyMs}ms)",
+                    )
+                }
+                latencyMs >= SLOW_API_THRESHOLD_MS -> {
+                    AppLog.w(
+                        LogChannel.API,
+                        "AniListApi",
+                        "SLOW HTTP ${response.statusCode} for $opName (${latencyMs}ms)",
+                    )
+                }
+                else -> {
+                    AppLog.i(
+                        LogChannel.API,
+                        "AniListApi",
+                        "HTTP ${response.statusCode} for $opName (${latencyMs}ms)",
+                    )
+                }
             }
             response
         } catch (ce: CancellationException) {
             throw ce
         } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
-            AppLog.e("AniListApi", "Request failed for $opName: ${e.message}", e)
+            val latencyMs = (System.nanoTime() - startNs) / NANOS_PER_MS
+            AppLog.e(
+                LogChannel.API,
+                "AniListApi",
+                "Request failed for $opName (${latencyMs}ms): ${e.message}",
+                e,
+            )
             throw e
         }
     }

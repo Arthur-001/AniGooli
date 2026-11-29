@@ -13,12 +13,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.EnumMap
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,20 +37,26 @@ data class LogStats(
     val currentBytes: Long = 0L,
     val archiveBytes: Long = 0L,
     val hasArchive: Boolean = false,
+    val activeChannels: Int = 0,
 ) {
     val totalBytes: Long get() = currentBytes + archiveBytes
 }
 
 /**
- * Thread-safe, rotating file logger for critical application events, errors, and crashes.
- * Keeps one active log file (up to 10 MB) and one older rotated backup (`anigooli.log.1`),
- * and merges them into a single file when exporting or sharing.
+ * Thread-safe, multi-channel rotating file logger for critical application events, API calls,
+ * search latency, player/download telemetry, and crashes/ANRs.
+ *
+ * Each [LogChannel] writes to its own `<channel>.log` (up to [maxFileSizeBytes]) and keeps one
+ * rotated backup (`<channel>.log.1`). On export or share, all channels and a `device-info.txt`
+ * summary are packaged into a single `.zip` archive.
  */
 @Singleton
+@Suppress("TooManyFunctions")
 class AppLogger internal constructor(
     private val logDir: File,
     private val headerProvider: (() -> String)? = null,
     private val maxFileSizeBytes: Long = MAX_FILE_SIZE_BYTES,
+    private val appContext: Context? = null,
 ) {
     @Inject
     constructor(
@@ -55,16 +65,18 @@ class AppLogger internal constructor(
         logDir = File(context.filesDir, LOG_DIR_NAME),
         headerProvider = null,
         maxFileSizeBytes = MAX_FILE_SIZE_BYTES,
+        appContext = context.applicationContext,
     )
 
-    private fun buildHeader(): String =
-        headerProvider?.invoke() ?: DeviceInfoProvider.buildHeader(appVersionName, appVersionCode)
+    private class ChannelState(
+        val channel: LogChannel,
+        val currentFile: File,
+        val archiveFile: File,
+        var writer: BufferedWriter? = null,
+    )
 
     private val lock = Any()
-    private val currentFile: File get() = File(logDir, CURRENT_LOG_NAME)
-    private val archiveFile: File get() = File(logDir, ARCHIVE_LOG_NAME)
-
-    private var writer: BufferedWriter? = null
+    private val channels: EnumMap<LogChannel, ChannelState> = EnumMap(LogChannel::class.java)
 
     @Volatile
     var isEnabled: Boolean = true
@@ -78,17 +90,31 @@ class AppLogger internal constructor(
     @Volatile
     private var appVersionCode: Int = 0
 
+    private fun buildHeader(channel: LogChannel? = null): String {
+        val base = headerProvider?.invoke() ?: DeviceInfoProvider.buildHeader(appVersionName, appVersionCode)
+        return if (channel == null) base else "${base}Channel     : ${channel.id}\n"
+    }
+
     fun initialize(versionName: String, versionCode: Int) {
         appVersionName = versionName
         appVersionCode = versionCode
         AppLog.attach(this)
         synchronized(lock) {
-            ensureInitializedLocked()
+            ensureDirLocked()
+            // Clean up legacy single-file logs if present so stats reflect active channels accurately.
+            File(logDir, LEGACY_LOG_NAME).takeIf { it.exists() }?.delete()
+            File(logDir, LEGACY_ARCHIVE_NAME).takeIf { it.exists() }?.delete()
             refreshStatsLocked()
         }
     }
 
-    fun log(level: LogLevel, tag: String, message: String, throwable: Throwable? = null) {
+    fun log(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        channel: LogChannel = LogChannel.fromTag(tag),
+    ) {
         if (!isEnabled && level != LogLevel.FATAL) return
 
         val sanitizedMessage = LogSanitizer.sanitize(message)
@@ -111,9 +137,10 @@ class AppLogger internal constructor(
 
         synchronized(lock) {
             runCatching {
-                ensureInitializedLocked()
-                rotateIfNeededLocked(formatted.toByteArray(Charsets.UTF_8).size.toLong() + 1L)
-                val activeWriter = writer ?: return@runCatching
+                val state = ensureChannelLocked(channel)
+                val incomingBytes = formatted.toByteArray(Charsets.UTF_8).size.toLong() + 1L
+                rotateIfNeededLocked(state, incomingBytes)
+                val activeWriter = state.writer ?: return@runCatching
                 activeWriter.write(formatted)
                 activeWriter.newLine()
                 activeWriter.flush()
@@ -125,7 +152,7 @@ class AppLogger internal constructor(
     fun flushSync() {
         synchronized(lock) {
             runCatching {
-                writer?.flush()
+                channels.values.forEach { it.writer?.flush() }
                 refreshStatsLocked()
             }
         }
@@ -141,31 +168,36 @@ class AppLogger internal constructor(
     fun clearLogs() {
         synchronized(lock) {
             runCatching {
-                writer?.close()
-                writer = null
-                if (archiveFile.exists()) archiveFile.delete()
-                if (currentFile.exists()) currentFile.delete()
-                ensureInitializedLocked()
+                channels.values.forEach { state ->
+                    state.writer?.close()
+                    state.writer = null
+                }
+                channels.clear()
+                LogChannel.entries.forEach { ch ->
+                    File(logDir, ch.archiveFileName).takeIf { it.exists() }?.delete()
+                    File(logDir, ch.fileName).takeIf { it.exists() }?.delete()
+                }
                 refreshStatsLocked()
             }
         }
     }
 
-    fun exportMergedLogToCache(context: Context): Result<File> = runCatching {
+    /** Exports all non-empty channel logs + device/memory summary into a single `.zip` in cacheDir. */
+    fun exportLogsZipToCache(context: Context): Result<File> = runCatching {
         val exportDir = File(context.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
-        // Clean previous temporary exports so cache does not accumulate.
         exportDir.listFiles()?.forEach { it.delete() }
-        val exportFile = File(exportDir, buildExportFileName())
-        writeMergedLogsToFile(exportFile)
+        val exportFile = File(exportDir, buildZipFileName())
+        writeLogsZipToFile(exportFile)
         exportFile
     }
 
-    fun saveMergedLogToDownloads(context: Context): Result<String> = runCatching {
-        val fileName = buildExportFileName()
+    /** Saves all non-empty channel logs + device/memory summary as a `.zip` in `Downloads/AniGooli/`. */
+    fun saveLogsZipToDownloads(context: Context): Result<String> = runCatching {
+        val fileName = buildZipFileName()
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.MIME_TYPE, "application/zip")
             put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AniGooli")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -173,7 +205,7 @@ class AppLogger internal constructor(
             ?: error("Failed to create MediaStore download entry")
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                writeMergedLogsToStream(out)
+                writeLogsZipToStream(out)
             } ?: error("Failed to open output stream for $uri")
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -185,74 +217,127 @@ class AppLogger internal constructor(
         }
     }
 
-    internal fun writeMergedLogsToFile(target: File) {
+    internal fun writeLogsZipToFile(target: File) {
         FileOutputStream(target, false).use { out ->
-            writeMergedLogsToStream(out)
+            writeLogsZipToStream(out)
         }
     }
 
-    private fun writeMergedLogsToStream(out: java.io.OutputStream) {
+    private fun writeLogsZipToStream(out: OutputStream) {
         synchronized(lock) {
-            runCatching { writer?.flush() }
-            if (archiveFile.exists() && archiveFile.length() > 0L) {
-                archiveFile.inputStream().use { it.copyTo(out) }
-                out.write('\n'.code)
+            runCatching { channels.values.forEach { it.writer?.flush() } }
+            ZipOutputStream(out).use { zip ->
+                val summary = buildDeviceSummary()
+                zip.putNextEntry(ZipEntry("device-info.txt"))
+                zip.write(summary.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+
+                LogChannel.entries.forEach { channel ->
+                    val archive = File(logDir, channel.archiveFileName)
+                    if (archive.exists() && archive.length() > 0L) {
+                        addFileToZip(zip, archive.name, archive)
+                    }
+                    val current = File(logDir, channel.fileName)
+                    if (current.exists() && current.length() > 0L) {
+                        addFileToZip(zip, current.name, current)
+                    }
+                }
+                zip.finish()
             }
-            if (currentFile.exists() && currentFile.length() > 0L) {
-                currentFile.inputStream().use { it.copyTo(out) }
-            } else {
-                out.write(buildHeader().toByteArray(Charsets.UTF_8))
-            }
-            out.flush()
         }
     }
 
-    private fun ensureInitializedLocked() {
+    private fun addFileToZip(zip: ZipOutputStream, entryName: String, file: File) {
+        zip.putNextEntry(ZipEntry(entryName))
+        file.inputStream().use { it.copyTo(zip) }
+        zip.closeEntry()
+    }
+
+    private fun buildDeviceSummary(): String = buildString {
+        append(buildHeader())
+        val mem = if (appContext != null) {
+            MemoryTelemetry.formatMemorySummary(appContext)
+        } else {
+            MemoryTelemetry.captureLightweight().formatCompact()
+        }
+        appendLine("Memory      : $mem")
+        if (appContext != null) {
+            val storage = runCatching { MemoryTelemetry.captureStorage(appContext).formatCompact() }
+                .getOrDefault("unavailable")
+            appendLine("Storage     : $storage")
+        }
+    }
+
+    private fun ensureDirLocked() {
         if (!logDir.exists()) {
             logDir.mkdirs()
         }
-        val isNewOrEmpty = !currentFile.exists() || currentFile.length() == 0L
-        if (writer == null) {
-            writer = BufferedWriter(
-                OutputStreamWriter(FileOutputStream(currentFile, true), Charsets.UTF_8)
+    }
+
+    private fun ensureChannelLocked(channel: LogChannel): ChannelState {
+        ensureDirLocked()
+        val existing = channels[channel]
+        val currentFile = File(logDir, channel.fileName)
+        val archiveFile = File(logDir, channel.archiveFileName)
+        val state = existing ?: ChannelState(channel, currentFile, archiveFile).also {
+            channels[channel] = it
+        }
+        val isNewOrEmpty = !state.currentFile.exists() || state.currentFile.length() == 0L
+        if (state.writer == null) {
+            state.writer = BufferedWriter(
+                OutputStreamWriter(FileOutputStream(state.currentFile, true), Charsets.UTF_8)
             )
         }
         if (isNewOrEmpty) {
-            writer?.apply {
-                write(buildHeader())
+            state.writer?.apply {
+                write(buildHeader(channel))
                 flush()
             }
         }
+        return state
     }
 
-    private fun rotateIfNeededLocked(incomingBytes: Long) {
-        val currentSize = if (currentFile.exists()) currentFile.length() else 0L
+    private fun rotateIfNeededLocked(state: ChannelState, incomingBytes: Long) {
+        val currentSize = if (state.currentFile.exists()) state.currentFile.length() else 0L
         if (currentSize + incomingBytes <= maxFileSizeBytes) return
 
-        writer?.close()
-        writer = null
-        if (archiveFile.exists()) {
-            archiveFile.delete()
+        state.writer?.close()
+        state.writer = null
+        if (state.archiveFile.exists()) {
+            state.archiveFile.delete()
         }
-        if (currentFile.exists()) {
-            currentFile.renameTo(archiveFile)
+        if (state.currentFile.exists()) {
+            state.currentFile.renameTo(state.archiveFile)
         }
-        ensureInitializedLocked()
+        ensureChannelLocked(state.channel)
     }
 
     private fun refreshStatsLocked() {
-        val currentLen = if (currentFile.exists()) currentFile.length() else 0L
-        val archiveLen = if (archiveFile.exists()) archiveFile.length() else 0L
+        var currentLen = 0L
+        var archiveLen = 0L
+        var hasArchive = false
+        var active = 0
+        LogChannel.entries.forEach { ch ->
+            val cur = File(logDir, ch.fileName)
+            val arc = File(logDir, ch.archiveFileName)
+            val curSize = if (cur.exists()) cur.length() else 0L
+            val arcSize = if (arc.exists()) arc.length() else 0L
+            if (curSize > 0L || arcSize > 0L) active += 1
+            currentLen += curSize
+            archiveLen += arcSize
+            if (arcSize > 0L) hasArchive = true
+        }
         _stats.value = LogStats(
             currentBytes = currentLen,
             archiveBytes = archiveLen,
-            hasArchive = archiveFile.exists() && archiveLen > 0L,
+            hasArchive = hasArchive,
+            activeChannels = active,
         )
     }
 
-    private fun buildExportFileName(): String {
+    private fun buildZipFileName(): String {
         val stamp = ZonedDateTime.now().format(EXPORT_NAME_FORMATTER)
-        return "anigooli-logs-$stamp.log"
+        return "anigooli-logs-$stamp.zip"
     }
 
     private fun mirrorToLogcat(level: LogLevel, tag: String, msg: String, throwable: Throwable?) {
@@ -266,11 +351,11 @@ class AppLogger internal constructor(
     }
 
     companion object {
-        const val MAX_FILE_SIZE_BYTES = 10L * 1024L * 1024L
+        const val MAX_FILE_SIZE_BYTES = 4L * 1024L * 1024L
         private const val LOG_DIR_NAME = "logs"
         private const val EXPORT_CACHE_DIR = "logs_export"
-        private const val CURRENT_LOG_NAME = "anigooli.log"
-        private const val ARCHIVE_LOG_NAME = "anigooli.log.1"
+        private const val LEGACY_LOG_NAME = "anigooli.log"
+        private const val LEGACY_ARCHIVE_NAME = "anigooli.log.1"
 
         private val LINE_TIME_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US)
@@ -295,16 +380,32 @@ object AppLog {
         logOrFallback(LogLevel.INFO, tag, message)
     }
 
+    fun i(channel: LogChannel, tag: String, message: String) {
+        logOrFallback(LogLevel.INFO, tag, message, channel = channel)
+    }
+
     fun w(tag: String, message: String, throwable: Throwable? = null) {
         logOrFallback(LogLevel.WARN, tag, message, throwable)
+    }
+
+    fun w(channel: LogChannel, tag: String, message: String, throwable: Throwable? = null) {
+        logOrFallback(LogLevel.WARN, tag, message, throwable, channel)
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
         logOrFallback(LogLevel.ERROR, tag, message, throwable)
     }
 
+    fun e(channel: LogChannel, tag: String, message: String, throwable: Throwable? = null) {
+        logOrFallback(LogLevel.ERROR, tag, message, throwable, channel)
+    }
+
     fun f(tag: String, message: String, throwable: Throwable? = null) {
-        logOrFallback(LogLevel.FATAL, tag, message, throwable)
+        logOrFallback(LogLevel.FATAL, tag, message, throwable, LogChannel.CRASH_ANR)
+    }
+
+    fun f(channel: LogChannel, tag: String, message: String, throwable: Throwable? = null) {
+        logOrFallback(LogLevel.FATAL, tag, message, throwable, channel)
     }
 
     private fun logOrFallback(
@@ -312,10 +413,11 @@ object AppLog {
         tag: String,
         message: String,
         throwable: Throwable? = null,
+        channel: LogChannel = LogChannel.fromTag(tag),
     ) {
         val active = logger
         if (active != null) {
-            active.log(level, tag, message, throwable)
+            active.log(level, tag, message, throwable, channel)
         } else {
             emitLogcatSafe(level, tag, message, throwable)
         }
@@ -327,7 +429,7 @@ object AppLog {
 
     fun coroutineExceptionHandler(tag: String): CoroutineExceptionHandler =
         CoroutineExceptionHandler { _, throwable ->
-            e(tag, "Uncaught coroutine exception: ${throwable.message}", throwable)
+            e(LogChannel.CRASH_ANR, tag, "Uncaught coroutine exception: ${throwable.message}", throwable)
         }
 }
 
