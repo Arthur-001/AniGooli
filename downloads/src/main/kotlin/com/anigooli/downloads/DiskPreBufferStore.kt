@@ -157,7 +157,7 @@ class DiskPreBufferStore(private val rootDir: File) {
                 val f = mp4BlockFile(dir, blk)
                 f.exists() && f.length() > 0L
             }
-            val cleanedComplete = computeVerifiedComplete(parsed, verifiedSegs, verifiedBlocks, dir)
+            val cleanedComplete = computeVerifiedComplete(parsed, verifiedSegs, verifiedAudio, verifiedBlocks, dir)
             val cleaned = parsed.copy(
                 completedSegmentIndices = verifiedSegs,
                 completedAudioSegmentIndices = verifiedAudio,
@@ -183,6 +183,7 @@ class DiskPreBufferStore(private val rootDir: File) {
     private fun computeVerifiedComplete(
         meta: PreBufferSlotMeta,
         verifiedSegs: Set<Int>,
+        verifiedAudio: Set<Int>,
         verifiedBlocks: Set<Int>,
         dir: File,
     ): Boolean {
