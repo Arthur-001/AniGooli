@@ -16,13 +16,19 @@ class AppLoggerTest {
 
     @Test
     fun sanitizerRedactsSensitiveCredentials() {
-        val raw = "Authorization: Bearer abc.def-123\nCookie: session=secret\nhttps://x.test?access_token=xyz&q=anime"
+        val raw = "Authorization: Bearer abc.def-123\nCookie: session=secret\n" +
+            "https://x.test?access_token=xyz&q=anime\nip=192.168.1.45 local=127.0.0.1 user=test@example.com"
         val sanitized = LogSanitizer.sanitize(raw)
 
         assertFalse(sanitized.contains("abc.def-123"))
         assertFalse(sanitized.contains("session=secret"))
         assertFalse(sanitized.contains("access_token=xyz"))
+        assertFalse(sanitized.contains("192.168.1.45"))
+        assertFalse(sanitized.contains("test@example.com"))
         assertTrue(sanitized.contains("[REDACTED]"))
+        assertTrue(sanitized.contains("[IP_REDACTED]"))
+        assertTrue(sanitized.contains("[EMAIL_REDACTED]"))
+        assertTrue(sanitized.contains("127.0.0.1"))
         assertTrue(sanitized.contains("q=anime"))
     }
 

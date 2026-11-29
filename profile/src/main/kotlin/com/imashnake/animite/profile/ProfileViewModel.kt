@@ -191,6 +191,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun logOut() = viewModelScope.launch(Dispatchers.IO) {
+        AppLog.i("ProfileViewModel", "User signed out of AniList")
         with(preferencesRepository) {
             setAccessToken(null)
             setViewerId(null)
@@ -205,6 +206,7 @@ class ProfileViewModel @Inject constructor(
 
     init {
         if (navArgs.accessToken != null) {
+            AppLog.i("ProfileViewModel", "AniList OAuth sign-in token received")
             viewModelScope.launch(Dispatchers.IO) {
                 preferencesRepository.setAccessToken(navArgs.accessToken)
             }

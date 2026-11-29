@@ -26,6 +26,7 @@ kotlin {
 dependencies {
     implementation(projects.api.anilist)
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
     implementation(projects.core.ui)
     implementation(projects.downloads)
     implementation(projects.streaming)

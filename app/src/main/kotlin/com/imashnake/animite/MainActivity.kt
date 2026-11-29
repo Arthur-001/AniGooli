@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -260,6 +261,29 @@ fun MainScreen(
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
+
+    DisposableEffect(navController) {
+        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, args ->
+            val routeName = destination.route?.substringAfterLast('.')?.substringBefore('?')?.substringBefore('/')
+                ?: "unknown"
+            val idArg = args?.getInt("id", -1)?.takeIf { it > 0 }
+            val typeArg = args?.getString("mediaType")
+            val sourceArg = args?.getString("source")
+            val details = listOfNotNull(
+                idArg?.let { "id=$it" },
+                typeArg?.let { "type=$it" },
+                sourceArg?.let { "source=$it" },
+            ).joinToString(" ")
+            val suffix = if (details.isBlank()) "" else " ($details)"
+            AppLog.i(
+                com.anigooli.core.logging.LogChannel.UI,
+                "Navigation",
+                "Screen -> $routeName$suffix",
+            )
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
 
     LaunchedEffect(pendingNotificationTarget) {
         if (pendingNotificationTarget != null) {

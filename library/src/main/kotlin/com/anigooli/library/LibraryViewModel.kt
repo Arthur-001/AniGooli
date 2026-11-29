@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import com.imashnake.animite.api.anilist.sanitize.media.Media
 import com.imashnake.animite.api.preferences.DEFAULT_PERSONAL_LIST_COLUMNS
 import com.imashnake.animite.api.preferences.PreferencesRepository
@@ -193,28 +195,35 @@ class LibraryViewModel @Inject constructor(
     /** Toggles a watch status in the multi-select status filter. */
     fun toggleStatusFilter(status: OfflineWatchStatus) {
         val current = selectedStatuses.value
-        selectedStatuses.value = if (status in current) current - status else current + status
+        val next = if (status in current) current - status else current + status
+        selectedStatuses.value = next
+        AppLog.i(LogChannel.UI, "LibraryViewModel", "Status filter toggled ${status.name} -> $next")
     }
 
     /** Toggles a genre ID in the multi-select genre filter. */
     fun toggleGenreFilter(genreId: String) {
         val current = selectedGenreIds.value
-        selectedGenreIds.value = if (genreId in current) current - genreId else current + genreId
+        val next = if (genreId in current) current - genreId else current + genreId
+        selectedGenreIds.value = next
+        AppLog.i(LogChannel.UI, "LibraryViewModel", "Genre filter toggled $genreId -> count=${next.size}")
     }
 
     /** Clears all active status and genre filters. */
     fun clearFilters() {
+        AppLog.i(LogChannel.UI, "LibraryViewModel", "Library filters cleared")
         selectedStatuses.value = emptySet()
         selectedGenreIds.value = emptySet()
     }
 
     /** Updates sort mode. */
     fun setSort(sort: OfflineListSort) {
+        AppLog.i(LogChannel.UI, "LibraryViewModel", "Library sort -> ${sort.name}")
         sortMode.value = sort
     }
 
     /** Persists 2, 3, or 4 column card layout choice in DataStore. */
     fun setColumns(columns: Int) = viewModelScope.launch {
+        AppLog.i(LogChannel.UI, "LibraryViewModel", "Library columns -> $columns")
         preferencesRepository.setPersonalListColumns(columns)
     }
 

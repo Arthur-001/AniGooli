@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.LogChannel
 import com.imashnake.animite.api.anilist.AnilistMediaRepository
 import com.imashnake.animite.api.anilist.sanitize.explore.FilterStrategy
 import com.imashnake.animite.api.anilist.sanitize.media.Media
@@ -402,10 +404,25 @@ class ExploreViewModel @Inject constructor(
                 if (filterStrategy.isLatestEpisodes && filterStrategy.search.isNullOrBlank()) {
                     _isSearching.value = false
                     emit(Resource.loading())
+                    val t0 = System.currentTimeMillis()
                     val latest = mediaListRepository
                         .fetchLatestEpisodesMediumList(useNetwork, filterStrategy)
                         .asResource()
                         .firstOrNull()
+                    val ms = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    when (latest) {
+                        is Resource.Success -> AppLog.i(
+                            LogChannel.UI,
+                            "ExploreViewModel",
+                            "Browse latestEpisodes page=${filterStrategy.page} results=${latest.data.list.size} (${ms}ms)",
+                        )
+                        is Resource.Error -> AppLog.w(
+                            LogChannel.UI,
+                            "ExploreViewModel",
+                            "Browse latestEpisodes failed page=${filterStrategy.page} (${ms}ms): ${latest.message}",
+                        )
+                        else -> Unit
+                    }
                     emit(latest)
                     return@flow
                 }
@@ -456,10 +473,27 @@ class ExploreViewModel @Inject constructor(
                     val isTextSearch = !query.isNullOrEmpty()
                     _isSearching.value = isTextSearch
                     emit(Resource.loading())
+                    val t0 = System.currentTimeMillis()
                     val anilistResource = mediaListRepository
                         .fetchMediaMediumList(useNetwork, filterStrategy)
                         .asResource()
                         .firstOrNull()
+                    val ms = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    when (anilistResource) {
+                        is Resource.Success -> AppLog.i(
+                            LogChannel.UI,
+                            "ExploreViewModel",
+                            "Browse type=${filterStrategy.mediaType.name} page=${filterStrategy.page} " +
+                                "query='${query.orEmpty()}' results=${anilistResource.data.list.size} (${ms}ms)",
+                        )
+                        is Resource.Error -> AppLog.w(
+                            LogChannel.UI,
+                            "ExploreViewModel",
+                            "Browse failed type=${filterStrategy.mediaType.name} page=${filterStrategy.page} " +
+                                "query='${query.orEmpty()}' (${ms}ms): ${anilistResource.message}",
+                        )
+                        else -> Unit
+                    }
                     val rankedResource = if (isTextSearch && anilistResource is Resource.Success) {
                         val ranked = providerSearchHelper.rankByRelevance(
                             query = query,
@@ -487,6 +521,7 @@ class ExploreViewModel @Inject constructor(
     fun getFallbackMeta(mediaId: Int): SearchFallbackMeta? = providerSearchHelper.getFallbackMeta(mediaId)
 
     fun setMediaSort(sort: Media.Sort) {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Sort changed -> ${sort.name}")
         stateStore.selectedSort.value = sort
         if (sort == Media.Sort.LATEST_EPISODES) {
             stateStore.isDescending.value = true
@@ -504,6 +539,7 @@ class ExploreViewModel @Inject constructor(
         if (stateStore.selectedSort.value == Media.Sort.LATEST_EPISODES) {
             return
         }
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Sort order descending -> $isDescending")
         stateStore.isDescending.value = isDescending
         stateStore.page.value = 1
         viewModelScope.launch {
@@ -518,12 +554,18 @@ class ExploreViewModel @Inject constructor(
 
     /** Immediately executes the current search query without waiting for debounce. */
     fun submitSearchQuery() {
+        AppLog.i(
+            LogChannel.UI,
+            "ExploreViewModel",
+            "Explore search submitted query='${stateStore.searchQuery.value.orEmpty()}' type=${stateStore.mediaType.value}",
+        )
         shouldDebounce = false
         refreshTrigger.tryEmit(Unit)
     }
 
     fun setMediaType(type: String) {
         if (stateStore.mediaType.value != type) {
+            AppLog.i(LogChannel.UI, "ExploreViewModel", "MediaType changed -> $type")
             if (type == MediaType.MANGA.name &&
                 (stateStore.selectedSort.value == Media.Sort.EPISODES ||
                     stateStore.selectedSort.value == Media.Sort.LATEST_EPISODES)
@@ -615,20 +657,24 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun setMediaSeason(season: String?) {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Filter season -> $season")
         stateStore.selectedSeason.value = season
         stateStore.page.value = 1
     }
 
     fun setMediaYear(year: Int?) {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Filter year -> $year")
         stateStore.selectedYear.value = year
         stateStore.page.value = 1
     }
 
     fun setPage(page: Int) {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Page changed -> $page")
         stateStore.page.value = page
     }
 
     fun setIsAdult(isAdult: Boolean) {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "Filter isAdult -> $isAdult")
         stateStore.isAdult.value = isAdult
         stateStore.page.value = 1
     }
@@ -655,6 +701,7 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun reset() {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "All Explore filters reset")
         stateStore.searchQuery.value = null
         stateStore.selectedSort.value = Media.Sort.LATEST_EPISODES
         stateStore.isDescending.value = true
@@ -673,6 +720,7 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun refresh(setIsRefreshing: (Boolean) -> Unit) = viewModelScope.launch {
+        AppLog.i(LogChannel.UI, "ExploreViewModel", "User pulled to refresh Explore")
         setIsRefreshing(true)
         useNetwork = true
         refreshTrigger.emit(Unit)

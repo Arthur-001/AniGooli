@@ -118,6 +118,7 @@ class ReleaseCheckWorker @AssistedInject constructor(
                     )
                     libraryDao.upsertReleaseTracker(diff.updatedTracker)
 
+                    var posted = 0
                     diff.events.forEach { event ->
                         val shouldNotify = when (event) {
                             is ReleaseEvent.NewEpisode -> notifyEpisodes
@@ -127,7 +128,11 @@ class ReleaseCheckWorker @AssistedInject constructor(
                         }
                         if (shouldNotify) {
                             notificationHelper.post(event)
+                            posted += 1
                         }
+                    }
+                    if (posted > 0) {
+                        AppLog.i(TAG, "Posted $posted release notification(s) (batchEvents=${diff.events.size})")
                     }
                 }
             }.onFailure { err ->

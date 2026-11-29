@@ -1,14 +1,15 @@
 package com.anigooli.core.logging
 
 /**
- * Logical log channels, each persisted to its own rotating file (`<fileName>` + `<fileName>.1`)
- * and packaged together into a single `.zip` archive on export/share.
+ * Logical log channels, each persisted to its own rotating file (`<fileName>` + `<fileName>.1`,
+ * max 5 MB per file) and packaged together into a single `.zip` archive on export/share.
  */
 enum class LogChannel(
     val id: String,
     val fileName: String,
 ) {
     APP("app", "app.log"),
+    UI("ui", "ui.log"),
     API("api", "api.log"),
     SEARCH("search", "search.log"),
     PLAYER("player", "player.log"),
@@ -18,6 +19,16 @@ enum class LogChannel(
     val archiveFileName: String get() = "$fileName.1"
 
     companion object {
+        private val UI_PREFIXES = listOf(
+            "Navigation",
+            "SettingsViewModel",
+            "ExploreViewModel",
+            "LibraryViewModel",
+            "ProfileViewModel",
+            "AnimeViewModel",
+            "MangaViewModel",
+            "MediaPageViewModel",
+        )
         private val API_PREFIXES = listOf(
             "AniListApi",
             "MalApi",
@@ -27,6 +38,7 @@ enum class LogChannel(
             "Extractor",
             "JsExtractor",
             "AppUpdateChecker",
+            "CoilImage",
         )
         private val SEARCH_PREFIXES = listOf("ProviderSearch", "SearchViewModel")
         private val PLAYER_PREFIXES = listOf("Player", "LocalHeaderProxy")
@@ -40,6 +52,7 @@ enum class LogChannel(
             DOWNLOAD_PREFIXES.any { tag.startsWith(it, ignoreCase = true) } -> DOWNLOADS
             SEARCH_PREFIXES.any { tag.startsWith(it, ignoreCase = true) } -> SEARCH
             API_PREFIXES.any { tag.startsWith(it, ignoreCase = true) } -> API
+            UI_PREFIXES.any { tag.startsWith(it, ignoreCase = true) } -> UI
             else -> APP
         }
     }

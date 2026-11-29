@@ -169,15 +169,29 @@ class AppLogger internal constructor(
         synchronized(lock) {
             runCatching {
                 channels.values.forEach { state ->
-                    state.writer?.close()
+                    runCatching { state.writer?.flush() }
+                    runCatching { state.writer?.close() }
                     state.writer = null
                 }
                 channels.clear()
                 LogChannel.entries.forEach { ch ->
-                    File(logDir, ch.archiveFileName).takeIf { it.exists() }?.delete()
-                    File(logDir, ch.fileName).takeIf { it.exists() }?.delete()
+                    deleteOrTruncateFile(File(logDir, ch.archiveFileName))
+                    deleteOrTruncateFile(File(logDir, ch.fileName))
+                }
+                logDir.listFiles()?.forEach { file ->
+                    if (file.isFile) deleteOrTruncateFile(file)
                 }
                 refreshStatsLocked()
+            }
+        }
+    }
+
+    private fun deleteOrTruncateFile(file: File) {
+        if (!file.exists()) return
+        if (!file.delete()) {
+            // If file is still open by another handle, truncate it to 0 bytes so no stale data remains.
+            runCatching {
+                FileOutputStream(file, false).use { it.channel.truncate(0L) }
             }
         }
     }
@@ -351,7 +365,7 @@ class AppLogger internal constructor(
     }
 
     companion object {
-        const val MAX_FILE_SIZE_BYTES = 4L * 1024L * 1024L
+        const val MAX_FILE_SIZE_BYTES = 5L * 1024L * 1024L
         private const val LOG_DIR_NAME = "logs"
         private const val EXPORT_CACHE_DIR = "logs_export"
         private const val LEGACY_LOG_NAME = "anigooli.log"

@@ -3,6 +3,7 @@ package com.imashnake.animite
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import coil3.EventListener
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -10,12 +11,15 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import coil3.util.DebugLogger
 import com.anigooli.core.logging.AnrWatchdog
 import com.anigooli.core.logging.AppLog
 import com.anigooli.core.logging.AppLogger
 import com.anigooli.core.logging.CrashHandler
 import com.anigooli.core.logging.ExitReasonMonitor
+import com.anigooli.core.logging.LogChannel
 import com.anigooli.core.logging.MemoryMonitor
 import com.anigooli.core.logging.MemoryTelemetry
 import com.anigooli.notifications.ReleaseScheduler
@@ -33,6 +37,7 @@ import javax.inject.Provider
 private const val TAG = "AnimiteApplication"
 private const val IMAGE_MEMORY_CACHE_PERCENT = 0.25
 private const val IMAGE_DISK_CACHE_MAX_BYTES = 200L * 1024L * 1024L
+private const val MAX_COIL_URL_CHARS = 120
 
 @HiltAndroidApp
 class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
@@ -114,6 +119,19 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
                     .maxSizeBytes(IMAGE_DISK_CACHE_MAX_BYTES)
                     .build()
             }
+            .eventListener(
+                object : EventListener() {
+                    override fun onError(request: ImageRequest, result: ErrorResult) {
+                        val host = request.data?.toString()?.substringBefore('?')?.take(MAX_COIL_URL_CHARS) ?: "unknown"
+                        AppLog.w(
+                            LogChannel.API,
+                            "CoilImage",
+                            "Image load failed ($host): ${result.throwable.message}",
+                            result.throwable,
+                        )
+                    }
+                }
+            )
             .logger(DebugLogger())
             .build()
     }

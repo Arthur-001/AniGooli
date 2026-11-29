@@ -459,6 +459,7 @@ class MediaPageViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
+                AppLog.w("MediaPageViewModel", "Failed to load episodes for provider=${targetProvider.providerId}: ${err.message}", err)
                 _streamingState.update {
                     it.copy(
                         isLoading = false,
@@ -692,6 +693,7 @@ class MediaPageViewModel @Inject constructor(
                     genres = currentMedia.genres,
                 )
             }.onFailure { err ->
+                AppLog.w("MediaPageViewModel", "Online stream resolution failed ep=$episode: ${err.message}", err)
                 val cachedSource = preBufferManager.findCachedSourceForEpisode(currentMedia.id, episode)
                 if (cachedSource != null && !forceMpv) {
                     _streamingState.update { it.copy(busyEpisode = null, statusMessage = "Playing pre-buffered cache offline") }
@@ -801,6 +803,7 @@ class MediaPageViewModel @Inject constructor(
                     it.copy(busyEpisode = null, statusMessage = "Pre-buffering & downloading Episode $episode")
                 }
             }.onFailure { err ->
+                AppLog.e("MediaPageViewModel", "Failed to queue download ep=$episode: ${err.message}", err)
                 _streamingState.update {
                     it.copy(busyEpisode = null, errorMessage = err.message ?: "Failed to queue download")
                 }
@@ -886,6 +889,7 @@ class MediaPageViewModel @Inject constructor(
                 loadEpisodeNamesForEpisode(1)
             }
         }.onFailure { err ->
+            AppLog.w("MediaPageViewModel", "Episode list fetch failed anilistId=${loadedMedia.id}: ${err.message}", err)
             if (!applyOfflineEpisodesFallback(loadedMedia.id, err.message)) {
                 _streamingState.update {
                     it.copy(
