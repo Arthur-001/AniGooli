@@ -624,7 +624,7 @@ private fun PlayerScreen(
                     localRecoveryAttempt = nextAttempt
                 } else {
                     isBuffering = false
-                    playerErrorText = "Unable to decode downloaded video in built-in player."
+                    playerErrorText = "Unable to decode downloaded video in built-in player. Try re-downloading it or open in MPV."
                     AppLog.e(
                         TAG,
                         "Local playback failed after $MAX_LOCAL_RECOVERY_ATTEMPTS recoveries: ${state.localVideoPath}",
@@ -1008,40 +1008,6 @@ private fun PlayerScreen(
             }
         }
 
-        // Actionable Error Overlay
-        if (activeError != null) {
-            PlayerErrorCard(
-                message = activeError,
-                isLocalFile = state.isLocalFile,
-                hasMultipleQualities = !state.isLocalFile && state.sources.size > 1,
-                onRetry = {
-                    eventLogger.logUiAction("error_retry", "local=${state.isLocalFile}")
-                    playerErrorText = null
-                    if (state.isLocalFile) {
-                        localRecoveryAttempt = 0
-                        isBuffering = true
-                        retryNonce++
-                    } else {
-                        isBuffering = true
-                        viewModel.retryPlayback(currentPosMs)
-                        retryNonce++
-                    }
-                },
-                onSwitchQuality = {
-                    eventLogger.logUiAction("error_switch_quality")
-                    showQualitySheet = true
-                },
-                onOpenMpv = {
-                    eventLogger.logUiAction("error_open_mpv")
-                    exoPlayer.pause()
-                    if (!viewModel.openInMpv()) {
-                        Toast.makeText(context, R.string.player_mpv_missing, Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-
         // Compose subtitle overlay
         if (((state.isSubtitlesEnabled && state.subtitleCues.isNotEmpty()) || showSubtitleStylePanel) &&
             !isInPipMode
@@ -1094,6 +1060,7 @@ private fun PlayerScreen(
                 PlayerControlsOverlay(
                     state = state,
                     isPlaying = isPlaying,
+                    hasError = activeError != null,
                     currentPosMs = currentPosMs,
                     durationMs = maxOf(durationMs, knownDurationMs),
                     bufferedPosMs = bufferedPosMs,
@@ -1185,6 +1152,40 @@ private fun PlayerScreen(
                     },
                 )
             }
+        }
+
+        // Actionable Error Overlay (rendered above Controls Overlay so center buttons never overlap it)
+        if (activeError != null) {
+            PlayerErrorCard(
+                message = activeError,
+                isLocalFile = state.isLocalFile,
+                hasMultipleQualities = !state.isLocalFile && state.sources.size > 1,
+                onRetry = {
+                    eventLogger.logUiAction("error_retry", "local=${state.isLocalFile}")
+                    playerErrorText = null
+                    if (state.isLocalFile) {
+                        localRecoveryAttempt = 0
+                        isBuffering = true
+                        retryNonce++
+                    } else {
+                        isBuffering = true
+                        viewModel.retryPlayback(currentPosMs)
+                        retryNonce++
+                    }
+                },
+                onSwitchQuality = {
+                    eventLogger.logUiAction("error_switch_quality")
+                    showQualitySheet = true
+                },
+                onOpenMpv = {
+                    eventLogger.logUiAction("error_open_mpv")
+                    exoPlayer.pause()
+                    if (!viewModel.openInMpv()) {
+                        Toast.makeText(context, R.string.player_mpv_missing, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
         if (showSubtitleStylePanel && !isInPipMode) {
@@ -1402,6 +1403,7 @@ private fun PlayerErrorCard(
 private fun PlayerControlsOverlay(
     state: PlayerUiState,
     isPlaying: Boolean,
+    hasError: Boolean,
     currentPosMs: Long,
     durationMs: Long,
     bufferedPosMs: Long,
@@ -1490,45 +1492,47 @@ private fun PlayerControlsOverlay(
             }
         }
 
-        // Center playback buttons
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            modifier = Modifier.align(Alignment.Center),
-        ) {
-            if (hasPrev) {
-                ControlPillButton(label = "Prev", onClick = onPrevEpisode)
-            }
-            ControlPillButton(label = "-10s", onClick = { onSeekBy(-DOUBLE_TAP_SEEK_MS) })
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.22f),
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onPlayPause),
+        // Center playback buttons (hidden when an error card is shown)
+        if (!hasError) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.align(Alignment.Center),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (isPlaying) {
-                        Text(
-                            text = "II",
-                            color = Color.White,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp),
-                        )
+                if (hasPrev) {
+                    ControlPillButton(label = "Prev", onClick = onPrevEpisode)
+                }
+                ControlPillButton(label = "-10s", onClick = { onSeekBy(-DOUBLE_TAP_SEEK_MS) })
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.22f),
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onPlayPause),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isPlaying) {
+                            Text(
+                                text = "II",
+                                color = Color.White,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp),
+                            )
+                        }
                     }
                 }
-            }
-            ControlPillButton(label = "+10s", onClick = { onSeekBy(DOUBLE_TAP_SEEK_MS) })
-            if (hasNext) {
-                ControlPillButton(label = "Next", onClick = onNextEpisode)
+                ControlPillButton(label = "+10s", onClick = { onSeekBy(DOUBLE_TAP_SEEK_MS) })
+                if (hasNext) {
+                    ControlPillButton(label = "Next", onClick = onNextEpisode)
+                }
             }
         }
 

@@ -341,24 +341,18 @@ class EpisodeDownloadWorker @AssistedInject constructor(
         val videoOnlyTs = File(epDir, "episode_$epSlug.ts")
         assembleSegments(decryptedSegments, videoOnlyTs)
 
-        val muxedMp4 = File(epDir, "episode_$epSlug.mp4")
         val audioFile = assembleSeparateAudioIfNeeded(entity, source, workDir, epDir, export, keyCache)
         if (audioFile != null) {
+            val muxedMp4 = File(epDir, "episode_$epSlug.mp4")
             val muxOk = tryMuxVideoAndAudio(videoOnlyTs, audioFile, muxedMp4) && validatePlayableVideoFile(muxedMp4)
             audioFile.delete()
             if (muxOk) {
                 videoOnlyTs.delete()
                 return muxedMp4
             }
-        } else {
-            val remuxOk = tryRemuxSingleToMp4(videoOnlyTs, muxedMp4) && validatePlayableVideoFile(muxedMp4)
-            if (remuxOk) {
-                videoOnlyTs.delete()
-                return muxedMp4
-            }
+            muxedMp4.delete()
+            AppLog.w(TAG, "Dual-track MP4 mux skipped/failed for ${entity.id}; keeping validated MPEG-TS file")
         }
-        muxedMp4.delete()
-        AppLog.w(TAG, "MP4 remux skipped/failed for ${entity.id}; keeping validated MPEG-TS file")
         return videoOnlyTs
     }
 
@@ -540,31 +534,6 @@ class EpisodeDownloadWorker @AssistedInject constructor(
         return cipher.doFinal(encrypted)
     }
 
-    private fun tryRemuxSingleToMp4(inputFile: File, outputFile: File): Boolean = runCatching {
-        val extractor = MediaExtractor().apply { setDataSource(inputFile.absolutePath) }
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        try {
-            val vTrackIdx = findTrackIndex(extractor, MIME_VIDEO_PREFIX) ?: return false
-            val aTrackIdx = findTrackIndex(extractor, MIME_AUDIO_PREFIX)
-            val muxTrackMap = HashMap<Int, Int>(2)
-            extractor.selectTrack(vTrackIdx)
-            muxTrackMap[vTrackIdx] = muxer.addTrack(extractor.getTrackFormat(vTrackIdx))
-            if (aTrackIdx != null) {
-                extractor.selectTrack(aTrackIdx)
-                muxTrackMap[aTrackIdx] = muxer.addTrack(extractor.getTrackFormat(aTrackIdx))
-            }
-            muxer.start()
-            copyAllSelectedTracks(extractor, muxer, muxTrackMap)
-            muxer.stop()
-            true
-        } finally {
-            runCatching { muxer.release() }
-            extractor.release()
-        }
-    }.onFailure { err ->
-        AppLog.w(TAG, "Single-file MP4 remux failed: ${err.message}")
-    }.getOrDefault(false)
-
     private fun tryMuxVideoAndAudio(videoFile: File, audioFile: File, outputFile: File): Boolean = runCatching {
         val videoExtractor = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
         val audioExtractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
@@ -612,26 +581,6 @@ class EpisodeDownloadWorker @AssistedInject constructor(
             if (mime.startsWith(mimePrefix)) return i
         }
         return null
-    }
-
-    private fun copyAllSelectedTracks(
-        extractor: MediaExtractor,
-        muxer: MediaMuxer,
-        muxTrackMap: Map<Int, Int>,
-    ) {
-        val buf = ByteBuffer.allocate(MUXER_BUFFER_BYTES)
-        val info = MediaCodec.BufferInfo()
-        val normalizer = SharedBasePtsNormalizer()
-        while (true) {
-            val trackIndex = extractor.sampleTrackIndex
-            if (trackIndex < 0) break
-            val muxTrack = muxTrackMap[trackIndex]
-            if (muxTrack != null) {
-                writeOneSample(extractor, muxer, muxTrack, buf, info, normalizer)
-            } else {
-                extractor.advance()
-            }
-        }
     }
 
     private fun copyInterleavedTracks(
