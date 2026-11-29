@@ -34,6 +34,7 @@ tasks.withType<KotlinCompile>().configureEach {
 dependencies {
     implementation(projects.api.anilist)
     implementation(projects.api.preferences)
+    implementation(projects.core.logging)
     implementation(projects.core.resource)
     implementation(projects.core.ui)
     implementation(projects.banner)
