@@ -146,7 +146,7 @@ fun SettingsPage(
     val allowHentai by viewModel.allowHentai.collectAsState(initial = false)
     val rawSelectedLanguage by viewModel.language.collectAsState(initial = Media.Language.ENGLISH.name)
     val selectedLanguage = Media.Language.safeValueOf(rawSelectedLanguage).name
-    val listSize by viewModel.listSize.collectAsState(initial = 10)
+    val listSize by viewModel.listSize.collectAsState(initial = 25)
 
     val animeLists by viewModel.animeList.collectAsState(initial = persistentListOf())
     val animeListsIndices by viewModel.animeListsIndices.collectAsState(initial = byteArrayOf(1, 2, 3, 4, 5))

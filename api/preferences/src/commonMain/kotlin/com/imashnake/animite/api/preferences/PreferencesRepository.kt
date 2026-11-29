@@ -36,6 +36,8 @@ const val AUDIO_TRACK_ENGLISH_DUB = "ENGLISH_DUB"
 const val PLAYER_IN_APP = "IN_APP"
 const val PLAYER_MPV = "MPV"
 const val DEFAULT_PRE_BUFFER_MB = 1024
+/** Default number of items shown per horizontal section on Anime and Manga pages. */
+const val DEFAULT_LIST_SIZE = 25
 /** Compact card size preset. */
 const val CARD_SIZE_COMPACT = "COMPACT"
 /** Medium card size preset. */
@@ -195,7 +197,7 @@ class PreferencesRepository internal constructor(
     }
 
     private val listSizeKey = intPreferencesKey("list_size")
-    val listSize = dataStore.getValue(listSizeKey, 10)
+    val listSize = dataStore.getValue(listSizeKey, DEFAULT_LIST_SIZE)
     suspend fun setListSize(listSize: Int) {
         dataStore.setValue(listSizeKey, listSize)
     }
