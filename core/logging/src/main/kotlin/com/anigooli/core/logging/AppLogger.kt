@@ -365,7 +365,7 @@ class AppLogger internal constructor(
     }
 
     companion object {
-        const val MAX_FILE_SIZE_BYTES = 5L * 1024L * 1024L
+        const val MAX_FILE_SIZE_BYTES = 2L * 1024L * 1024L
         private const val LOG_DIR_NAME = "logs"
         private const val EXPORT_CACHE_DIR = "logs_export"
         private const val LEGACY_LOG_NAME = "anigooli.log"

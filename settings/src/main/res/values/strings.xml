@@ -52,7 +52,7 @@
     <string name="release_notifications">Release Notifications</string>
     <string name="debugging_logs">Debugging Logs</string>
     <string name="debugging_logs_enable">Enable debugging logs</string>
-    <string name="debugging_logs_desc">Records separate rotating logs for app, UI actions, APIs, search, player, downloads, and crashes/freezes (5 MB + 1 backup per channel). Exported as a .zip archive with tokens and IPs redacted.</string>
+    <string name="debugging_logs_desc">Records separate rotating logs for app, UI actions, APIs, search, player, downloads, and crashes/freezes (2 MB + 1 backup per channel). Exported as a .zip archive with tokens and IPs redacted.</string>
     <string name="debugging_logs_download">Download</string>
     <string name="debugging_logs_share">Share</string>
     <string name="debugging_logs_clear">Clear</string>
