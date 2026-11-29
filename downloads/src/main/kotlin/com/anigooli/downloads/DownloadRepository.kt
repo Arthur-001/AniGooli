@@ -14,23 +14,46 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.anigooli.core.logging.AppLog
 import com.anigooli.streaming.AudioTrack
 import com.anigooli.streaming.StreamSource
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val REPO_TAG = "DownloadRepository"
+private const val META_JSON_NAME = "download_meta.json"
+
+/** Extra failover metadata persisted alongside a queued download job. */
+@Serializable
+data class DownloadWorkMetadata(
+    /** Exact same-quality backup sources from the current provider. */
+    val backupSources: List<StreamSource> = emptyList(),
+    /** Candidate titles used to search alternate providers if all current sources fail. */
+    val candidateTitles: List<String> = emptyList(),
+    /** Upstream provider ID that originated this download. */
+    val providerId: String? = null,
+)
 
 /** Repository managing episode downloads, WorkManager scheduling, and local file cleanup. */
 @Singleton
 class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloadDao: DownloadDao,
+    private val preBufferManager: PreBufferManager,
 ) {
     private val workManager: WorkManager by lazy { WorkManager.getInstance(context) }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     /** Streams all parent anime entries with downloaded or queued episodes. */
     fun observeDownloadedAnime(): Flow<List<DownloadedAnimeEntity>> =
@@ -45,6 +68,7 @@ class DownloadRepository @Inject constructor(
         downloadDao.observeEpisodesForAnime(anilistId)
 
     /** Enqueues or starts downloading [episodeNumber] using [source], reusing pre-buffered segments. */
+    @Suppress("LongParameterList")
     suspend fun enqueueDownload(
         anilistId: Int,
         animeTitle: String,
@@ -53,9 +77,27 @@ class DownloadRepository @Inject constructor(
         audioTrack: AudioTrack,
         source: StreamSource,
         includeSubtitle: Boolean = true,
+        backupSources: List<StreamSource> = emptyList(),
+        candidateTitles: List<String> = emptyList(),
+        providerId: String? = null,
     ) = withContext(Dispatchers.IO) {
         val id = episodeDownloadId(anilistId, episodeNumber)
         val animeDir = File(File(context.filesDir, "downloads"), anilistId.toString())
+        val safeEp = episodeNumber.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        val workDir = File(File(animeDir, "ep_$safeEp"), "work").apply { mkdirs() }
+        runCatching {
+            val meta = DownloadWorkMetadata(
+                backupSources = backupSources,
+                candidateTitles = candidateTitles.ifEmpty { listOf(animeTitle) },
+                providerId = providerId,
+            )
+            File(workDir, META_JSON_NAME).writeText(json.encodeToString(meta), Charsets.UTF_8)
+        }
+        AppLog.i(
+            REPO_TAG,
+            "Enqueued download id=$id quality=${source.qualityLabel} server=${source.serverName} " +
+                "backups=${backupSources.size}",
+        )
         downloadDao.upsertAnime(
             DownloadedAnimeEntity(
                 anilistId = anilistId,
@@ -91,7 +133,9 @@ class DownloadRepository @Inject constructor(
                 createdAt = System.currentTimeMillis(),
             )
         )
-        scheduleWorker(id)
+        val slotKey = PreBufferPolicy.slotKey(anilistId, episodeNumber, source.qualityLabel, audioTrack.name)
+        val allowOffline = preBufferManager.isSlotComplete(slotKey)
+        scheduleWorker(id, allowOffline = allowOffline)
     }
 
     /** Pauses an active download while preserving partial segments/chunks on disk for resume. */
@@ -103,7 +147,11 @@ class DownloadRepository @Inject constructor(
     /** Resumes or retries a paused/failed download from its saved checkpoint. */
     suspend fun resumeDownload(episodeId: String) = withContext(Dispatchers.IO) {
         downloadDao.updateStatus(episodeId, DownloadStatus.QUEUED.name, null)
-        scheduleWorker(episodeId)
+        val ep = downloadDao.getEpisodeById(episodeId)
+        val allowOffline = ep != null && preBufferManager.isSlotComplete(
+            PreBufferPolicy.slotKey(ep.anilistId, ep.episodeNumber, ep.qualityLabel, ep.audioTrack)
+        )
+        scheduleWorker(episodeId, allowOffline = allowOffline)
     }
 
     /** Deletes a single episode's files from device storage and removes its database entry. */
@@ -309,12 +357,13 @@ class DownloadRepository @Inject constructor(
         root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
-    private fun scheduleWorker(episodeId: String) {
+    private fun scheduleWorker(episodeId: String, allowOffline: Boolean) {
+        val networkType = if (allowOffline) NetworkType.NOT_REQUIRED else NetworkType.CONNECTED
         val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
             .setInputData(workDataOf(EpisodeDownloadWorker.KEY_EPISODE_ID to episodeId))
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiredNetworkType(networkType)
                     .build()
             )
             .build()

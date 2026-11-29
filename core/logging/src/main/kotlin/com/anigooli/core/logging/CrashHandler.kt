@@ -10,9 +10,12 @@ class CrashHandler(
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
         try {
+            val memSummary = runCatching {
+                MemoryTelemetry.captureLightweight().formatCompact()
+            }.getOrDefault("mem=unavailable")
             AppLog.f(
                 tag = TAG,
-                message = "Uncaught exception on thread '${thread.name}'",
+                message = "Uncaught exception on thread '${thread.name}' [$memSummary]",
                 throwable = throwable,
             )
             AppLog.flushSync()

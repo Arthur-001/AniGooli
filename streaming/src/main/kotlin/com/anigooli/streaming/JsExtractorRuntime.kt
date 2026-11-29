@@ -5,7 +5,10 @@ import com.anigooli.core.logging.AppLog
 import androidx.concurrent.futures.await
 import androidx.javascriptengine.JavaScriptSandbox
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
@@ -36,6 +39,10 @@ class JsExtractorRuntime @Inject constructor(
     private val scriptManager: ExtractorScriptManager,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val sandboxMutex = Mutex()
+
+    @Volatile
+    private var sharedSandbox: JavaScriptSandbox? = null
 
     /** Builds the provider search URL & headers via the active extractor script. */
     suspend fun buildSearchRequest(query: String): ExtractorRequest {
@@ -123,28 +130,40 @@ class JsExtractorRuntime @Inject constructor(
         if (!JavaScriptSandbox.isSupported()) {
             return fallback()
         }
-        return runCatching {
-            withTimeout(JS_EVAL_TIMEOUT_MS) {
-                withContext(Dispatchers.Default) {
-                    val sandbox = JavaScriptSandbox.createConnectedInstanceAsync(context).await()
-                    try {
-                        val isolate = sandbox.createIsolate()
-                        try {
-                            val resultJson = isolate.evaluateJavaScriptAsync("$script\n$callExpression").await()
-                            json.decodeFromString<T>(resultJson)
-                        } finally {
-                            isolate.close()
-                        }
-                    } finally {
-                        sandbox.close()
-                    }
-                }
-            }
-        }.getOrElse { err ->
+        return try {
+            val resultJson = evalRawJson(script, callExpression)
+            json.decodeFromString<T>(resultJson)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (@Suppress("TooGenericExceptionCaught") err: Throwable) {
             AppLog.w(TAG, "JavaScriptSandbox execution fallback triggered: ${err.message}")
             fallback()
         }
     }
+
+    private suspend fun evalRawJson(script: String, callExpression: String): String =
+        withTimeout(JS_EVAL_TIMEOUT_MS) {
+            sandboxMutex.withLock {
+                withContext(Dispatchers.Default) {
+                    val sandbox = sharedSandbox ?: JavaScriptSandbox
+                        .createConnectedInstanceAsync(context)
+                        .await()
+                        .also { sharedSandbox = it }
+                    val isolate = sandbox.createIsolate()
+                    try {
+                        isolate.evaluateJavaScriptAsync("$script\n$callExpression").await()
+                    } catch (err: Throwable) {
+                        runCatching { sandbox.close() }
+                        if (sharedSandbox === sandbox) {
+                            sharedSandbox = null
+                        }
+                        throw err
+                    } finally {
+                        runCatching { isolate.close() }
+                    }
+                }
+            }
+        }
 
     private fun quote(value: String): String = JSONObject.quote(value)
 

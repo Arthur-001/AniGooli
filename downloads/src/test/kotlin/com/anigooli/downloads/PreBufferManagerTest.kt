@@ -3,9 +3,11 @@ package com.anigooli.downloads
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
+import java.io.ByteArrayInputStream
 import java.nio.file.Files
 
 class PreBufferManagerTest {
@@ -17,130 +19,193 @@ class PreBufferManagerTest {
         assertEquals("1.5 GB", PreBufferPolicy.formatMbLabel(1536))
         assertEquals("4 GB", PreBufferPolicy.formatMbLabel(4096))
 
-        val hugeRam = 50L * 1024 * 1024 * 1024
-        val cap4Gb = PreBufferPolicy.computeEffectiveCapBytes(4096, hugeRam)
+        val hugeDisk = 50L * 1024 * 1024 * 1024
+        val cap4Gb = PreBufferPolicy.computeEffectiveCapBytes(4096, hugeDisk)
         assertEquals(4096L * 1024 * 1024, cap4Gb)
 
-        val smallRam = 1200L * 1024 * 1024
-        val clamped = PreBufferPolicy.computeEffectiveCapBytes(4096, smallRam)
+        val smallDisk = 1200L * 1024 * 1024
+        val clamped = PreBufferPolicy.computeEffectiveCapBytes(4096, smallDisk)
         assertEquals(700L * 1024 * 1024, clamped)
 
-        assertTrue(PreBufferPolicy.computeSafeRamBufferMb(128) in 32..96)
-        assertEquals(96, PreBufferPolicy.computeSafeRamBufferMb(2048))
+        assertTrue(PreBufferPolicy.computeSafeRamBufferMb(128) in 16..48)
+        assertEquals(48, PreBufferPolicy.computeSafeRamBufferMb(2048))
     }
 
     @Test
-    fun `single-slot eviction removes previous video cache from RAM and exports reusable segments to download`() {
-        val dlTarget = Files.createTempDirectory("anigooli_dl_test").toFile()
+    fun `disk store persists across restarts and reuses segments when CDN URLs rotate tokens`() {
+        val root = Files.createTempDirectory("anigooli_disk_pb_reuse").toFile()
+        val exportDir = Files.createTempDirectory("anigooli_disk_pb_export").toFile()
         try {
-            val store = InMemoryPreBufferStore()
-            val slot1 = "101_1_1080p_JAPANESE"
-            val segUrl1 = "https://cdn.example/ep1/seg1.ts"
-            store.putSegment(slot1, segUrl1, ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4)))
-            store.writeMeta(
-                slot1,
+            val slot = PreBufferPolicy.slotKey(42, "1", "1080p", "JAPANESE")
+            val oldPlaylistUrl = "https://cdn1.example/v1/master.m3u8?token=old"
+            val seg0 = "https://cdn1.example/v1/seg0.ts?token=old"
+            val seg1 = "https://cdn1.example/v1/seg1.ts?token=old"
+            val seg2 = "https://cdn1.example/v1/seg2.ts?token=old"
+            val segBytes1 = byteArrayOf(10, 20, 30, 40)
+            val segBytes2 = byteArrayOf(50, 60, 70, 80)
+
+            val store1 = DiskPreBufferStore(root)
+            store1.putPlaylist(slot, oldPlaylistUrl, "#EXTM3U\n".toByteArray(), isPrimary = true, isVariant = true)
+            store1.putKey(slot, "https://cdn1.example/key.bin?t=1", byteArrayOf(1, 2, 3, 4))
+            // Simulate resuming at seg 1 (4:30) where seg 0 is NOT cached, only seg 1 & 2 are cached
+            store1.writeSegmentFromStream(slot, 1, ByteArrayInputStream(segBytes1))
+            store1.writeSegmentFromStream(slot, 2, ByteArrayInputStream(segBytes2))
+            store1.writeMeta(
+                slot,
                 PreBufferSlotMeta(
-                    streamUrl = "https://cdn.example/ep1/master.m3u8",
+                    anilistId = 42,
+                    episode = "1",
+                    audioTrack = "JAPANESE",
+                    streamUrl = oldPlaylistUrl,
                     isHls = true,
-                    segmentUrls = listOf(segUrl1, "https://cdn.example/ep1/seg2.ts"),
-                    completedSegmentUrls = setOf(segUrl1),
+                    segmentUrls = listOf(seg0, seg1, seg2),
+                    segmentDurationsMs = listOf(10_000L, 10_000L, 10_000L),
+                    segmentStartTimesMs = listOf(0L, 10_000L, 20_000L),
+                    completedSegmentIndices = setOf(1, 2),
+                    keyUrls = listOf("https://cdn1.example/key.bin?t=1"),
                     isComplete = false,
+                    qualityLabel = "1080p",
+                    height = 1080,
+                    totalDurationMs = 30_000L,
                 ),
             )
 
-            // Switching to episode 2 evicts episode 1 from RAM
-            val slot2 = "101_2_1080p_JAPANESE"
-            store.evictAllExcept(slot2)
-            assertFalse(store.containsSlot(slot1))
+            // Simulate app crash / activity exit and reopen with new CDN URLs
+            val store2 = DiskPreBufferStore(root)
+            val reloaded = store2.readMeta(slot)
+            assertNotNull(reloaded)
+            assertEquals(setOf(1, 2), reloaded!!.completedSegmentIndices)
+            assertFalse(store2.hasCacheCoveringPosition(slot, 0L))
+            assertTrue(store2.hasCacheCoveringPosition(slot, 12_000L))
 
-            val segUrl2 = "https://cdn.example/ep2/seg1.ts"
-            val payload = byteArrayOf(5, 6, 7, 8, 9)
-            val direct = store.allocateDirectSafely(slot2, payload, 1024L * 1024L)!!
-            store.putSegment(slot2, segUrl2, direct)
-            store.writeMeta(
-                slot2,
-                PreBufferSlotMeta(
-                    streamUrl = "https://cdn.example/ep2/master.m3u8",
-                    isHls = true,
-                    segmentUrls = listOf(segUrl2),
-                    completedSegmentUrls = setOf(segUrl2),
-                    isComplete = true,
+            val newPlaylistUrl = "https://cdn2.example/v2/master.m3u8?token=fresh"
+            assertTrue(store2.canReuseSegmentsForNewPlaylist(reloaded, newSegmentCount = 3, newTotalDurationMs = 30_000L))
+
+            val newSeg0 = "https://cdn2.example/v2/seg0.ts?token=fresh"
+            val newSeg1 = "https://cdn2.example/v2/seg1.ts?token=fresh"
+            val newSeg2 = "https://cdn2.example/v2/seg2.ts?token=fresh"
+            store2.writeMeta(
+                slot,
+                reloaded.copy(
+                    streamUrl = newPlaylistUrl,
+                    segmentUrls = listOf(newSeg0, newSeg1, newSeg2),
                 ),
             )
 
-            val export = store.exportTo(slot2, "https://cdn.example/ep2/master.m3u8", dlTarget)
+            // Rebound segment URLs resolve straight to existing disk files with zero duplication
+            assertEquals(segBytes1.size.toLong(), store2.getSegmentFile(slot, newSeg1)?.length())
+            assertEquals(segBytes2.size.toLong(), store2.getSegmentFile(slot, newSeg2)?.length())
+            assertNull(store2.getSegmentFile(slot, newSeg0))
+
+            // Export carries over cached segments under new URLs too
+            val export = store2.exportTo(slot, newPlaylistUrl, exportDir)
             assertTrue(export.hasReusableData)
-            assertTrue(export.isFullyPreBuffered)
-            assertArrayEquals(payload, export.exportedSegmentsByUrl[segUrl2]?.readBytes())
+            assertFalse(export.isFullyPreBuffered)
+            assertArrayEquals(segBytes1, export.exportedSegmentsByUrl[newSeg1]?.readBytes())
+            assertArrayEquals(segBytes2, export.exportedSegmentsByIndex[2]?.readBytes())
+
+            // Anime page offline fallback sees cached episode 1
+            val cachedEps = store2.getCachedEpisodesForAnime(42)
+            assertEquals(listOf("1"), cachedEps.map { it.episode })
         } finally {
-            dlTarget.deleteRecursively()
+            root.deleteRecursively()
+            exportDir.deleteRecursively()
         }
     }
 
     @Test
-    fun `LRU budget eviction keeps previous slot in RAM while within cap and deletes it once exceeded`() {
-        val store = InMemoryPreBufferStore()
-        val capBytes = 1000L
+    fun `LRU evicts older slots first then trims behind-playhead segments under tight cap`() {
+        val root = Files.createTempDirectory("anigooli_disk_pb_lru").toFile()
+        try {
+            val store = DiskPreBufferStore(root)
+            val capBytes = 1000L
 
-        val slot1 = "101_1_1080p_JAPANESE"
-        val chunk1 = store.allocateDirectSafely(slot1, ByteArray(800), capBytes)!!
-        store.appendMp4Chunk(slot1, chunk1)
-        store.touchSlot(slot1)
+            val slot1 = PreBufferPolicy.slotKey(101, "1", "1080p", "JAPANESE")
+            store.putPlaylist(slot1, "https://cdn.example/ep1.m3u8", "#EXTM3U\n".toByteArray())
+            store.putSegmentBytes(slot1, 0, ByteArray(600))
+            store.writeMeta(
+                slot1,
+                PreBufferSlotMeta(
+                    anilistId = 101,
+                    episode = "1",
+                    streamUrl = "https://cdn.example/ep1.m3u8",
+                    isHls = true,
+                    segmentUrls = listOf("s0"),
+                    completedSegmentIndices = setOf(0),
+                ),
+            )
 
-        // Ensure slot2 is newer by advancing at least 1ms
-        Thread.sleep(2)
-        val slot2 = "101_2_1080p_JAPANESE"
-        val chunk2 = store.allocateDirectSafely(slot2, ByteArray(150), capBytes)!!
-        store.appendMp4Chunk(slot2, chunk2)
-        assertTrue(store.containsSlot(slot1))
+            Thread.sleep(5)
+            val slot2 = PreBufferPolicy.slotKey(101, "2", "1080p", "JAPANESE")
+            store.putPlaylist(slot2, "https://cdn.example/ep2.m3u8", "#EXTM3U\n".toByteArray())
+            store.putSegmentBytes(slot2, 0, ByteArray(250))
+            store.putSegmentBytes(slot2, 1, ByteArray(250))
+            store.putSegmentBytes(slot2, 4, ByteArray(250))
+            store.writeMeta(
+                slot2,
+                PreBufferSlotMeta(
+                    anilistId = 101,
+                    episode = "2",
+                    streamUrl = "https://cdn.example/ep2.m3u8",
+                    isHls = true,
+                    segmentUrls = List(6) { "s$it" },
+                    completedSegmentIndices = setOf(0, 1, 4),
+                ),
+            )
 
-        // Video 2 needs 200 more bytes (950 + 200 = 1150 > 1000): slot1 is evicted from RAM
-        val chunk3 = store.allocateDirectSafely(slot2, ByteArray(200), capBytes)!!
-        store.appendMp4Chunk(slot2, chunk3)
-        assertFalse(store.containsSlot(slot1))
-        assertTrue(store.containsSlot(slot2))
-        assertEquals(350L, store.slotSizeBytes(slot2))
+            // Adding 450B for slot2 at playhead index 4 evicts slot1 first AND trims seg 0 (behind playhead-2)
+            val fits = store.ensureBudgetForIncoming(
+                activeSlotKey = slot2,
+                incomingBytes = 450L,
+                capBytes = capBytes,
+                activePlayheadIndex = 4,
+            )
+            assertTrue(fits)
+            assertFalse(store.containsSlot(slot1))
+            assertTrue(store.containsSlot(slot2))
+            val meta2 = store.readMeta(slot2)!!
+            assertFalse(0 in meta2.completedSegmentIndices)
+            assertTrue(4 in meta2.completedSegmentIndices)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
-    fun `parseMediaPlaylist extracts EXT-X-KEY URLs and duration and trimToCachedPlaylist resolves keys`() {
-        val mediaPlaylist = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-KEY:METHOD=AES-128,URI="keys/enc.key"
-            #EXTINF:6.0,
-            seg0.ts
-            #EXTINF:6.0,
-            seg1.ts
-            #EXTINF:6.0,
-            seg2.ts
-        """.trimIndent()
-        val baseUrl = "https://cdn.example.com/hls/index.m3u8"
-        val parsed = HlsPlaylistParser.parseMediaPlaylist(mediaPlaylist, baseUrl)
-        assertEquals(listOf("https://cdn.example.com/hls/keys/enc.key"), parsed.keyUrls)
-        assertEquals(18_000L, parsed.totalDurationMs)
+    fun `MP4 sparse blocks verify completion and export contiguous prefix cleanly`() {
+        val root = Files.createTempDirectory("anigooli_disk_pb_mp4").toFile()
+        val exportDir = Files.createTempDirectory("anigooli_disk_pb_mp4_exp").toFile()
+        try {
+            val store = DiskPreBufferStore(root)
+            val slot = PreBufferPolicy.slotKey(202, "1", "1080p", "JAPANESE")
+            val streamUrl = "https://cdn.example/ep1.mp4"
+            val blk0 = ByteArray(100) { 1 }
+            val blk1 = ByteArray(50) { 2 }
+            store.putMp4BlockBytes(slot, 0, blk0)
+            store.putMp4BlockBytes(slot, 1, blk1)
+            store.writeMeta(
+                slot,
+                PreBufferSlotMeta(
+                    anilistId = 202,
+                    episode = "1",
+                    streamUrl = streamUrl,
+                    isHls = false,
+                    mp4BlockSize = 100,
+                    mp4CompletedBlocks = setOf(0, 1),
+                    mp4TotalBytes = 150L,
+                    isComplete = true,
+                ),
+            )
 
-        val cached = setOf("https://cdn.example.com/hls/seg0.ts", "https://cdn.example.com/hls/seg1.ts")
-        val trimmed = HlsPlaylistParser.trimToCachedPlaylist(
-            playlistText = mediaPlaylist,
-            baseUrl = baseUrl,
-            isVariantCached = { false },
-            isSegmentCached = { it in cached },
-        )
-        assertTrue(trimmed.contains("URI=\"https://cdn.example.com/hls/keys/enc.key\""))
-        assertTrue(trimmed.contains("https://cdn.example.com/hls/seg0.ts"))
-        assertTrue(trimmed.contains("https://cdn.example.com/hls/seg1.ts"))
-        assertFalse(trimmed.contains("seg2.ts"))
-        assertTrue(trimmed.trimEnd().endsWith("#EXT-X-ENDLIST"))
-
-        val noneCached = HlsPlaylistParser.trimToCachedPlaylist(
-            playlistText = mediaPlaylist,
-            baseUrl = baseUrl,
-            isVariantCached = { false },
-            isSegmentCached = { false },
-        )
-        assertEquals("", noneCached)
+            assertNotNull(store.hasVerifiedCompleteCache(slot))
+            val export = store.exportTo(slot, streamUrl, exportDir)
+            assertTrue(export.hasReusableData)
+            assertTrue(export.isFullyPreBuffered)
+            assertArrayEquals(blk0 + blk1, export.exportedMp4PartFile?.readBytes())
+        } finally {
+            root.deleteRecursively()
+            exportDir.deleteRecursively()
+        }
     }
 
     @Test
@@ -160,23 +225,30 @@ class PreBufferManagerTest {
     }
 
     @Test
-    fun `hasVerifiedCompleteCache requires actual buffers in RAM`() {
-        val store = InMemoryPreBufferStore()
-        val slot = "202_1_1080p_JAPANESE"
-        val streamUrl = "https://cdn.example.com/ep1.mp4"
-        store.writeMeta(
-            slot,
-            PreBufferSlotMeta(
-                streamUrl = streamUrl,
-                isHls = false,
-                mp4BytesBuffered = 100L,
-                mp4TotalBytes = 100L,
-                isComplete = true,
-            ),
-        )
-        assertEquals(null, store.hasVerifiedCompleteCache(slot))
+    fun `hasVerifiedCompleteCache requires actual files on disk`() {
+        val root = Files.createTempDirectory("anigooli_disk_pb_verify").toFile()
+        try {
+            val store = DiskPreBufferStore(root)
+            val slot = "202_1_1080p_JAPANESE"
+            val streamUrl = "https://cdn.example.com/ep1.mp4"
+            store.writeMeta(
+                slot,
+                PreBufferSlotMeta(
+                    streamUrl = streamUrl,
+                    isHls = false,
+                    mp4BlockSize = 100,
+                    mp4CompletedBlocks = setOf(0),
+                    mp4TotalBytes = 100L,
+                    isComplete = true,
+                ),
+            )
+            // Block 0 file was never written to disk
+            assertNull(store.hasVerifiedCompleteCache(slot))
 
-        store.appendMp4Chunk(slot, ByteBuffer.wrap(ByteArray(100)))
-        assertTrue(store.hasVerifiedCompleteCache(slot) != null)
+            store.putMp4BlockBytes(slot, 0, ByteArray(100))
+            assertNotNull(store.hasVerifiedCompleteCache(slot))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

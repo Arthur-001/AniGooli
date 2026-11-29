@@ -1,5 +1,6 @@
 package com.anigooli.streaming
 
+import com.anigooli.core.logging.AppLog
 import com.imashnake.animite.api.preferences.PreferencesRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
+private const val TAG = "StreamingRepository"
 private const val MAX_HLS_PLAYLIST_FETCHES = 4
+private const val MAX_HIANIME_SERVER_PROBES = 3
 private const val PROVIDER_SEARCH_TIMEOUT_MS = 2_500L
 
 /**
@@ -639,12 +642,27 @@ class StreamingRepository @Inject constructor(
         val headers = mapOf("User-Agent" to HianimeParser.USER_AGENT)
         val serversUrl = "${HianimeParser.BASE_URL}/api/theme/episode/servers?episodeId=$epId"
         val serversResp = httpClient.get(serversUrl, headers, allowCloudflareBypass = false)
-        val embedUrl = HianimeParser.parseServerEmbedUrl(serversResp.body, mode)
-            ?: return MediaCandidateList()
-        val embedResp = httpClient.get(embedUrl, headers, allowCloudflareBypass = false)
-        val jsonText = HianimeParser.extractAndDeobfuscateEmbed(embedResp.body)
-            ?: return MediaCandidateList()
-        return HianimeParser.parseZokoEmbedJson(jsonText, embedUrl)
+        val serverEmbeds = HianimeParser.parseAllServerEmbedUrls(serversResp.body, mode)
+            .take(MAX_HIANIME_SERVER_PROBES)
+        if (serverEmbeds.isEmpty()) return MediaCandidateList()
+
+        val allCandidates = ArrayList<MediaCandidate>()
+        for ((srvName, embedUrl) in serverEmbeds) {
+            val parsed = runCatching {
+                val embedResp = httpClient.get(embedUrl, headers, allowCloudflareBypass = false)
+                val jsonText = HianimeParser.extractAndDeobfuscateEmbed(embedResp.body)
+                    ?: return@runCatching emptyList()
+                HianimeParser.parseZokoEmbedJson(jsonText, embedUrl).candidates.map { cand ->
+                    if (cand.server == "ZokoAnime" && srvName.isNotBlank()) {
+                        cand.copy(server = srvName)
+                    } else {
+                        cand
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            allCandidates.addAll(parsed)
+        }
+        return MediaCandidateList(candidates = allCandidates.distinctBy { it.url })
     }
 
     private suspend fun searchHentaiStream(query: String): List<ProviderAnime> {
@@ -788,6 +806,88 @@ class StreamingRepository @Inject constructor(
         )
         val resp = httpClient.get(url, headers, allowCloudflareBypass = false)
         return Hanime1Parser.parseWatchPageCandidates(resp.body)
+    }
+
+    /**
+     * Queries alternate streaming providers (Miruro <-> HiAnime) for exact same-quality backup
+     * sources matching [targetHeight] / [targetQualityLabel] when [currentProviderId] fails.
+     * Never returns lower or mismatched quality variants.
+     */
+    @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+    suspend fun findAlternateSameQualitySources(
+        anilistId: Int?,
+        candidateTitles: List<String>,
+        currentProviderId: String,
+        episode: String,
+        audioTrack: AudioTrack,
+        targetHeight: Int,
+        targetQualityLabel: String,
+    ): List<StreamSource> = withContext(Dispatchers.IO) {
+        val cleanedTitles = candidateTitles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanedTitles.isEmpty() && (anilistId == null || anilistId <= 0)) {
+            return@withContext emptyList()
+        }
+        val isCurrentlyHianime = HianimeParser.isHianimeProviderId(currentProviderId)
+        val isAdult = HentaiStreamParser.isHentaiStreamProviderId(currentProviderId) ||
+            HentaimamaParser.isHentaimamaProviderId(currentProviderId) ||
+            Hanime1Parser.isHanime1ProviderId(currentProviderId)
+        if (isAdult) return@withContext emptyList()
+
+        val collected = ArrayList<StreamSource>()
+        try {
+            val altProviderIds = LinkedHashSet<String>()
+            if (!isCurrentlyHianime) {
+                for (q in cleanedTitles.take(2)) {
+                    val hianimeItems = runCatching { searchHianime(q) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrDefault(emptyList())
+                    hianimeItems
+                        .filter { item -> cleanedTitles.any { isExactOrVariantMatch(item, it) } }
+                        .forEach { altProviderIds.add(it.providerId) }
+                    if (altProviderIds.isNotEmpty()) break
+                }
+            } else {
+                for (q in cleanedTitles.take(2)) {
+                    val miruroItems = runCatching {
+                        val req = runtime.buildSearchRequest(q)
+                        val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
+                        runtime.parseSearchResponse(resp.body)
+                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                    miruroItems.filter { item ->
+                        (anilistId != null && anilistId > 0 && item.anilistId == anilistId) ||
+                            cleanedTitles.any { isExactOrVariantMatch(item, it) }
+                    }.forEach { altProviderIds.add(it.providerId) }
+                    if (altProviderIds.isNotEmpty()) break
+                }
+            }
+
+            for (altId in altProviderIds.take(2)) {
+                val sources = runCatching { resolveSourcesForMode(altId, episode, audioTrack) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(emptyList())
+                val exactQuality = sources.filter { src ->
+                    val srcHeight = src.height.takeIf { it > 0 } ?: QualitySelector.parseHeight(src.qualityLabel)
+                    when {
+                        targetHeight > 0 && srcHeight > 0 -> srcHeight == targetHeight
+                        else -> src.qualityLabel.equals(targetQualityLabel, ignoreCase = true)
+                    }
+                }
+                collected.addAll(exactQuality)
+            }
+            AppLog.i(
+                TAG,
+                "Alternate provider lookup from '$currentProviderId' (target=$targetQualityLabel/${targetHeight}p) " +
+                    "found ${collected.size} exact same-quality source(s)",
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (@Suppress("TooGenericExceptionCaught") err: Throwable) {
+            AppLog.w(TAG, "Alternate provider same-quality lookup failed: ${err.message}", err)
+        }
+        collected.distinctBy { it.url }
     }
 
     private suspend fun resolveHanime1FallbackByTitles(titles: List<String>): List<StreamSource> {

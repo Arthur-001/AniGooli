@@ -86,6 +86,8 @@ data class BackupPreferencesSnapshot(
     val preferredPlayer: String? = null,
     /** Persisted pre-buffer size cap in MB. */
     val preBufferMaxMb: Int? = null,
+    /** Persisted pre-buffer video toggle. */
+    val preBufferEnabled: Boolean? = null,
     /** Persisted notifications toggle. */
     val notificationsEnabled: Boolean? = null,
 )

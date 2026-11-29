@@ -102,6 +102,8 @@ class SettingsViewModel @Inject constructor(
     val autoAddWatchedToMyList = preferencesRepository.autoAddWatchedToMyList.map { it ?: true }
     val preferredPlayer = preferencesRepository.preferredPlayer.map { it ?: PLAYER_IN_APP }
     val preBufferMaxMb = preferencesRepository.preBufferMaxMb.map { it ?: DEFAULT_PRE_BUFFER_MB }
+    /** Global setting controlling whether online playback pre-buffers upcoming segments (default true). */
+    val preBufferEnabled = preferencesRepository.preBufferEnabled.map { it ?: true }
     val extractorAutoUpdateEnabled = preferencesRepository.extractorAutoUpdateEnabled.map { it ?: true }
     val notificationsEnabled = preferencesRepository.notificationsEnabled.map { it ?: true }
     val hasRequestedNotificationPermission =
@@ -122,8 +124,7 @@ class SettingsViewModel @Inject constructor(
     private val _isUpdatingExtractor = MutableStateFlow(false)
     val isUpdatingExtractor = _isUpdatingExtractor.asStateFlow()
 
-    private val _preBufferCacheBytes = MutableStateFlow(0L)
-    val preBufferCacheBytes = _preBufferCacheBytes.asStateFlow()
+    val preBufferCacheBytes = preBufferManager.cacheSizeBytes
 
     private val _availableAppUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     val availableAppUpdate = _availableAppUpdate.asStateFlow()
@@ -248,16 +249,26 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setPreBufferMaxMb(mb: Int) = viewModelScope.launch(Dispatchers.IO) {
+        AppLog.i("SettingsViewModel", "Pre-buffer max cap set to ${mb}MB")
         preferencesRepository.setPreBufferMaxMb(mb)
     }
 
+    /** Toggles automatic video pre-buffering; turning OFF stops active prefetching and clears cache. */
+    fun setPreBufferEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        AppLog.i("SettingsViewModel", "Pre-buffer video toggled: $enabled")
+        preferencesRepository.setPreBufferEnabled(enabled)
+        if (!enabled) {
+            preBufferManager.clearCacheSuspend()
+        }
+    }
+
     fun clearPreBufferCache() = viewModelScope.launch(Dispatchers.IO) {
-        preBufferManager.clearCache()
-        _preBufferCacheBytes.value = 0L
+        AppLog.i("SettingsViewModel", "User requested pre-buffer cache clear")
+        preBufferManager.clearCacheSuspend()
     }
 
     fun refreshCacheSize() = viewModelScope.launch(Dispatchers.IO) {
-        _preBufferCacheBytes.value = preBufferManager.getCacheSizeBytes()
+        preBufferManager.refreshCacheSize()
     }
 
     fun setExtractorAutoUpdateEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {

@@ -640,6 +640,7 @@ class LibraryRepository @Inject constructor(
             defaultSubtitlesEnabled = preferencesRepository.defaultSubtitlesEnabled.firstOrNull(),
             preferredPlayer = preferencesRepository.preferredPlayer.firstOrNull(),
             preBufferMaxMb = preferencesRepository.preBufferMaxMb.firstOrNull(),
+            preBufferEnabled = preferencesRepository.preBufferEnabled.firstOrNull(),
             notificationsEnabled = preferencesRepository.notificationsEnabled.firstOrNull(),
         )
     }
@@ -653,6 +654,7 @@ class LibraryRepository @Inject constructor(
         prefs.defaultSubtitlesEnabled?.let { preferencesRepository.setDefaultSubtitlesEnabled(it) }
         prefs.preferredPlayer?.let { preferencesRepository.setPreferredPlayer(it) }
         prefs.preBufferMaxMb?.let { preferencesRepository.setPreBufferMaxMb(it) }
+        prefs.preBufferEnabled?.let { preferencesRepository.setPreBufferEnabled(it) }
         prefs.notificationsEnabled?.let { preferencesRepository.setNotificationsEnabled(it) }
     }
 

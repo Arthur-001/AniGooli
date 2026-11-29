@@ -84,6 +84,7 @@ internal fun AniGooliSettingsSections(
     val defaultSubs by viewModel.defaultSubtitlesEnabled.collectAsState(initial = true)
     val autoAddWatchedToMyList by viewModel.autoAddWatchedToMyList.collectAsState(initial = true)
     val preferredPlayer by viewModel.preferredPlayer.collectAsState(initial = PLAYER_IN_APP)
+    val preBufferEnabled by viewModel.preBufferEnabled.collectAsState(initial = true)
     val preBufferMaxMb by viewModel.preBufferMaxMb.collectAsState(initial = DEFAULT_PRE_BUFFER_MB)
     val preBufferCacheBytes by viewModel.preBufferCacheBytes.collectAsState(initial = 0L)
     val autoUpdateEnabled by viewModel.extractorAutoUpdateEnabled.collectAsState(initial = true)
@@ -232,31 +233,55 @@ internal fun AniGooliSettingsSections(
                     )
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Pre-buffer video", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Pre-buffers upcoming segments from your current position into temporary app cache",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = preBufferEnabled,
+                        onCheckedChange = viewModel::setPreBufferEnabled,
+                    )
+                }
+
                 Text(
-                    text = "In-Memory (RAM) Pre-Buffer Cap (In RAM: ${
+                    text = "Pre-Buffer Cache Cap (Cached: ${
                         String.format(Locale.getDefault(), "%.1f MB", preBufferCacheBytes / BYTES_PER_MB)
                     })",
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    text = "Stored in RAM only — cleared automatically when app closes",
+                    text = "Stored in temporary app cache — zero RAM heap usage, automatically trimmed to cap",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PreBufferPolicy.supportedOptionsMb.forEach { mb ->
-                        FilterChip(
-                            selected = preBufferMaxMb == mb,
-                            onClick = { viewModel.setPreBufferMaxMb(mb) },
-                            label = { Text(PreBufferPolicy.formatMbLabel(mb)) },
-                        )
+                if (preBufferEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PreBufferPolicy.supportedOptionsMb.forEach { mb ->
+                            FilterChip(
+                                selected = preBufferMaxMb == mb,
+                                onClick = { viewModel.setPreBufferMaxMb(mb) },
+                                label = { Text(PreBufferPolicy.formatMbLabel(mb)) },
+                            )
+                        }
                     }
                 }
-                OutlinedButton(onClick = viewModel::clearPreBufferCache) {
-                    Text("Clear RAM Pre-Buffer")
+                OutlinedButton(
+                    onClick = viewModel::clearPreBufferCache,
+                    enabled = preBufferCacheBytes > 0L,
+                ) {
+                    Text("Clear Pre-Buffer Cache")
                 }
 
                 Row(
@@ -377,6 +402,7 @@ internal fun AniGooliSettingsSections(
     var showClearLogsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshCacheSize()
         viewModel.refreshLogStats()
     }
 

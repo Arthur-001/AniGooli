@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import com.anigooli.core.logging.AppLog
 import com.anigooli.downloads.DownloadEpisodeEntity
 import com.anigooli.downloads.DownloadRepository
 import com.anigooli.downloads.PreBufferManager
@@ -550,7 +551,7 @@ class MediaPageViewModel @Inject constructor(
             return
         }
 
-        val providerId = _streamingState.value.providerId ?: return
+        val providerId = _streamingState.value.providerId
         val allEps = _streamingState.value.episodesFor(audioTrack.value)
 
         viewModelScope.launch {
@@ -559,6 +560,81 @@ class MediaPageViewModel @Inject constructor(
             val quality = prefs.preferredQualityOverride
                 ?: preferencesRepository.defaultStreamQuality.firstOrNull()
                 ?: QualitySelector.standardQualities[3]
+            val resumePosMs = libraryRepository.getEpisodeResumePositionMs(currentMedia.id, episode)
+            val prefPlayer = preferencesRepository.preferredPlayer.firstOrNull()
+            val useMpv = forceMpv || prefPlayer == PLAYER_MPV
+
+            if (!useMpv) {
+                val cachedLaunch = preBufferManager.findCachedSlotForLaunch(
+                    anilistId = currentMedia.id,
+                    episode = episode,
+                    preferredQuality = quality,
+                    preferredAudioName = audioTrack.value.name,
+                )
+                if (cachedLaunch != null && (cachedLaunch.isComplete || cachedLaunch.coversPosition(resumePosMs))) {
+                    AppLog.i(
+                        "MediaPageViewModel",
+                        "Launching pre-buffered episode=$episode slot=${cachedLaunch.slotKey} " +
+                            "complete=${cachedLaunch.isComplete} resume=${resumePosMs}ms",
+                    )
+                    _streamingState.update { it.copy(busyEpisode = null) }
+                    libraryRepository.recordWatchHistory(
+                        anilistId = currentMedia.id,
+                        title = currentMedia.title ?: "Anime",
+                        coverUrl = currentMedia.coverImage,
+                        episodeWatched = episode,
+                        providerId = providerId,
+                        malId = resolvedMalId,
+                    )
+                    playerNavigator.openOnlineStream(
+                        anilistId = currentMedia.id,
+                        animeTitle = currentMedia.title ?: "Anime",
+                        coverUrl = currentMedia.coverImage,
+                        providerId = providerId.orEmpty(),
+                        episode = episode,
+                        allEpisodes = allEps.ifEmpty { listOf(episode) },
+                        bundle = EpisodeStreamBundle(
+                            episode = episode,
+                            requestedAudioTrack = audioTrack.value,
+                            actualAudioTrack = AudioTrack.safeValueOf(cachedLaunch.meta.audioTrack),
+                            isDubFallback = false,
+                            sources = listOf(cachedLaunch.source),
+                            selectedSource = cachedLaunch.source,
+                        ),
+                        genres = currentMedia.genres,
+                    )
+                    return@launch
+                }
+            }
+
+            if (providerId.isNullOrBlank()) {
+                val fallbackCached = preBufferManager.findCachedSourceForEpisode(currentMedia.id, episode)
+                if (fallbackCached != null && !useMpv) {
+                    _streamingState.update { it.copy(busyEpisode = null, statusMessage = "Playing pre-buffered cache offline") }
+                    playerNavigator.openOnlineStream(
+                        anilistId = currentMedia.id,
+                        animeTitle = currentMedia.title ?: "Anime",
+                        coverUrl = currentMedia.coverImage,
+                        providerId = "",
+                        episode = episode,
+                        allEpisodes = allEps.ifEmpty { listOf(episode) },
+                        bundle = EpisodeStreamBundle(
+                            episode = episode,
+                            requestedAudioTrack = audioTrack.value,
+                            actualAudioTrack = audioTrack.value,
+                            isDubFallback = false,
+                            sources = listOf(fallbackCached),
+                            selectedSource = fallbackCached,
+                        ),
+                        genres = currentMedia.genres,
+                    )
+                } else {
+                    _streamingState.update {
+                        it.copy(busyEpisode = null, errorMessage = "Episode $episode is unavailable offline")
+                    }
+                }
+                return@launch
+            }
 
             val res = streamingRepository.fetchEpisodeStreams(
                 providerId = providerId,
@@ -568,8 +644,6 @@ class MediaPageViewModel @Inject constructor(
             )
             res.onSuccess { bundle ->
                 _streamingState.update { it.copy(busyEpisode = null) }
-                val prefPlayer = preferencesRepository.preferredPlayer.firstOrNull()
-                val useMpv = forceMpv || prefPlayer == PLAYER_MPV
                 if (useMpv) {
                     val launched = playerNavigator.openInExternalMpv(
                         title = "${currentMedia.title ?: "Anime"} - Episode $episode",
@@ -647,16 +721,53 @@ class MediaPageViewModel @Inject constructor(
         }
     }
 
-    /** Enqueues a full local download of [episode] for offline playback. */
+    /** Enqueues a full local download of [episode] for offline playback, reusing pre-buffer first. */
     fun downloadEpisode(episode: String) {
         val currentMedia = media.value.data ?: return
-        val providerId = _streamingState.value.providerId ?: return
+        val providerId = _streamingState.value.providerId
+        val candidateTitles = listOfNotNull(
+            currentMedia.englishTitle,
+            currentMedia.romajiTitle,
+            currentMedia.title,
+            navArgs.fallbackTitle,
+        ).distinct()
         viewModelScope.launch {
             _streamingState.update { it.copy(busyEpisode = episode, errorMessage = null) }
             val prefs = libraryRepository.getEffectivePlaybackPrefs(currentMedia.id)
             val quality = prefs.preferredQualityOverride
                 ?: preferencesRepository.defaultStreamQuality.firstOrNull()
                 ?: QualitySelector.standardQualities[3]
+
+            val cachedLaunch = preBufferManager.findCachedSlotForLaunch(
+                anilistId = currentMedia.id,
+                episode = episode,
+                preferredQuality = quality,
+                preferredAudioName = audioTrack.value.name,
+            )
+            if (cachedLaunch != null && cachedLaunch.isComplete) {
+                downloadRepository.enqueueDownload(
+                    anilistId = currentMedia.id,
+                    animeTitle = currentMedia.title ?: "Anime",
+                    coverUrl = currentMedia.coverImage,
+                    episodeNumber = episode,
+                    audioTrack = AudioTrack.safeValueOf(cachedLaunch.meta.audioTrack),
+                    source = cachedLaunch.source,
+                    candidateTitles = candidateTitles,
+                    providerId = providerId,
+                )
+                _streamingState.update {
+                    it.copy(busyEpisode = null, statusMessage = "Saving pre-buffered Episode $episode")
+                }
+                return@launch
+            }
+
+            if (providerId.isNullOrBlank()) {
+                _streamingState.update {
+                    it.copy(busyEpisode = null, errorMessage = "Unable to download Episode $episode offline")
+                }
+                return@launch
+            }
+
             val res = streamingRepository.fetchEpisodeStreams(
                 providerId = providerId,
                 episode = episode,
@@ -664,16 +775,30 @@ class MediaPageViewModel @Inject constructor(
                 preferredQuality = quality,
             )
             res.onSuccess { bundle ->
+                val selected = bundle.selectedSource
+                val targetHeight = selected.height.takeIf { it > 0 } ?: QualitySelector.parseHeight(selected.qualityLabel)
+                val sameQualityBackups = bundle.sources.filter { src ->
+                    src.url != selected.url && (
+                        if (targetHeight > 0) {
+                            (src.height.takeIf { it > 0 } ?: QualitySelector.parseHeight(src.qualityLabel)) == targetHeight
+                        } else {
+                            src.qualityLabel.equals(selected.qualityLabel, ignoreCase = true)
+                        }
+                    )
+                }
                 downloadRepository.enqueueDownload(
                     anilistId = currentMedia.id,
                     animeTitle = currentMedia.title ?: "Anime",
                     coverUrl = currentMedia.coverImage,
                     episodeNumber = episode,
                     audioTrack = bundle.actualAudioTrack,
-                    source = bundle.selectedSource,
+                    source = selected,
+                    backupSources = sameQualityBackups,
+                    candidateTitles = candidateTitles,
+                    providerId = providerId,
                 )
                 _streamingState.update {
-                    it.copy(busyEpisode = null, statusMessage = "Downloading Episode $episode")
+                    it.copy(busyEpisode = null, statusMessage = "Pre-buffering & downloading Episode $episode")
                 }
             }.onFailure { err ->
                 _streamingState.update {
@@ -728,8 +853,10 @@ class MediaPageViewModel @Inject constructor(
             forceRefresh = forceRefresh,
         )
         val versions = versionsRes.getOrElse { err ->
-            _streamingState.update {
-                it.copy(isLoading = false, errorMessage = err.message ?: "Unavailable on streaming provider")
+            if (!applyOfflineEpisodesFallback(loadedMedia.id, err.message ?: "Unavailable on streaming provider")) {
+                _streamingState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "Unavailable on streaming provider")
+                }
             }
             return
         }
@@ -759,15 +886,64 @@ class MediaPageViewModel @Inject constructor(
                 loadEpisodeNamesForEpisode(1)
             }
         }.onFailure { err ->
-            _streamingState.update {
-                it.copy(
-                    isLoading = false,
-                    providerId = selectedProvider.providerId,
-                    availableVersions = versions,
-                    errorMessage = err.message,
-                )
+            if (!applyOfflineEpisodesFallback(loadedMedia.id, err.message)) {
+                _streamingState.update {
+                    it.copy(
+                        isLoading = false,
+                        providerId = selectedProvider.providerId,
+                        availableVersions = versions,
+                        errorMessage = err.message,
+                    )
+                }
             }
         }
+    }
+
+    private suspend fun applyOfflineEpisodesFallback(anilistId: Int, errMsg: String?): Boolean {
+        val dbDownloads = downloadRepository.observeEpisodesForAnime(anilistId)
+            .firstOrNull()
+            .orEmpty()
+            .filter { ep ->
+                ep.status == "COMPLETED" &&
+                    !ep.videoFilePath.isNullOrBlank() &&
+                    File(ep.videoFilePath!!).let { it.exists() && it.length() > 0L }
+            }
+        val cachedPreBuf = preBufferManager.getCachedEpisodesForAnime(anilistId)
+
+        val allEps = (dbDownloads.map { it.episodeNumber } + cachedPreBuf.map { it.episode })
+            .distinct()
+            .sortedBy { it.toDoubleOrNull() ?: Double.MAX_VALUE }
+        if (allEps.isEmpty()) return false
+
+        val dubEps = (
+            dbDownloads.filter { it.audioTrack == AudioTrack.ENGLISH_DUB.name }.map { it.episodeNumber } +
+                cachedPreBuf.filter { it.audioTrack == AudioTrack.ENGLISH_DUB.name }.map { it.episode }
+            )
+            .distinct()
+            .sortedBy { it.toDoubleOrNull() ?: Double.MAX_VALUE }
+        val subEps = (
+            dbDownloads.filter { it.audioTrack != AudioTrack.ENGLISH_DUB.name }.map { it.episodeNumber } +
+                cachedPreBuf.filter { it.audioTrack != AudioTrack.ENGLISH_DUB.name }.map { it.episode }
+            )
+            .distinct()
+            .sortedBy { it.toDoubleOrNull() ?: Double.MAX_VALUE }
+            .ifEmpty { allEps }
+
+        AppLog.i(
+            "MediaPageViewModel",
+            "Offline episode list fallback anilistId=$anilistId eps=${allEps.size} reason=$errMsg",
+        )
+        _streamingState.update {
+            it.copy(
+                isLoading = false,
+                subEpisodes = subEps,
+                dubEpisodes = dubEps,
+                dubChecked = true,
+                errorMessage = null,
+                statusMessage = "Offline — showing downloaded & pre-buffered episodes",
+            )
+        }
+        return true
     }
 
     private fun buildFallbackMedia(

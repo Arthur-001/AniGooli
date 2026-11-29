@@ -33,6 +33,9 @@ class HlsPlaylistParserTest {
             ),
             parsed.segmentUrls,
         )
+        assertEquals(listOf(4_000L, 4_000L, 4_000L), parsed.segmentDurationsMs)
+        assertEquals(listOf(0L, 4_000L, 8_000L), parsed.segmentStartTimesMs)
+        assertEquals(12_000L, parsed.totalDurationMs)
     }
 
     @Test
@@ -85,5 +88,79 @@ class HlsPlaylistParserTest {
             parsed.segmentKeys[1],
         )
         assertNull(parsed.segmentKeys[2])
+    }
+
+    @Test
+    fun `finds exact segment index for resume and seek timestamps`() {
+        val starts = listOf(0L, 6_000L, 12_000L, 18_000L, 24_000L)
+        val durations = listOf(6_000L, 6_000L, 6_000L, 6_000L, 6_000L)
+
+        assertEquals(0, HlsPlaylistParser.findSegmentIndexForPosition(starts, durations, 0L))
+        assertEquals(1, HlsPlaylistParser.findSegmentIndexForPosition(starts, durations, 6_000L))
+        assertEquals(2, HlsPlaylistParser.findSegmentIndexForPosition(starts, durations, 15_500L))
+        assertEquals(4, HlsPlaylistParser.findSegmentIndexForPosition(starts, durations, 999_000L))
+    }
+
+    @Test
+    fun `computes contiguous and disjoint buffered ranges accurately`() {
+        val starts = List(10) { it * 10_000L }
+        val durations = List(10) { 10_000L }
+        val total = 100_000L
+
+        // Resumed at 40s (index 4), cached 4..7 (40s..80s) -> single range 0.4f..0.8f
+        val singleRange = HlsPlaylistParser.computeBufferedRanges(
+            completedIndices = setOf(4, 5, 6, 7),
+            startTimesMs = starts,
+            durationsMs = durations,
+            totalDurationMs = total,
+            totalSegments = 10,
+        )
+        assertEquals(1, singleRange.size)
+        assertEquals(0.4f, singleRange[0].startFraction, 0.001f)
+        assertEquals(0.8f, singleRange[0].endFraction, 0.001f)
+
+        // Disjoint: [0..1] (0.0..0.2) and [4..6] (0.4..0.7)
+        val disjoint = HlsPlaylistParser.computeBufferedRanges(
+            completedIndices = setOf(0, 1, 4, 5, 6),
+            startTimesMs = starts,
+            durationsMs = durations,
+            totalDurationMs = total,
+            totalSegments = 10,
+        )
+        assertEquals(2, disjoint.size)
+        assertEquals(0.0f, disjoint[0].startFraction, 0.001f)
+        assertEquals(0.2f, disjoint[0].endFraction, 0.001f)
+        assertEquals(0.4f, disjoint[1].startFraction, 0.001f)
+        assertEquals(0.7f, disjoint[1].endFraction, 0.001f)
+    }
+
+    @Test
+    fun `trimToCachedPlaylistFrom preserves tail up to last contiguous cached segment around anchor`() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:10.0,
+            seg0.ts
+            #EXTINF:10.0,
+            seg1.ts
+            #EXTINF:10.0,
+            seg2.ts
+            #EXTINF:10.0,
+            seg3.ts
+            #EXTINF:10.0,
+            seg4.ts
+        """.trimIndent()
+        val cached = setOf("https://cdn.example/seg2.ts", "https://cdn.example/seg3.ts")
+        val trimmed = HlsPlaylistParser.trimToCachedPlaylistFrom(
+            playlistText = playlist,
+            baseUrl = "https://cdn.example/index.m3u8",
+            anchorSegmentIndex = 2,
+            isVariantCached = { false },
+            isSegmentCached = { it in cached },
+        )
+        assertTrue(trimmed.contains("https://cdn.example/seg2.ts"))
+        assertTrue(trimmed.contains("https://cdn.example/seg3.ts"))
+        assertFalse(trimmed.contains("seg4.ts"))
+        assertTrue(trimmed.trimEnd().endsWith("#EXT-X-ENDLIST"))
     }
 }

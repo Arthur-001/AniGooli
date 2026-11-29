@@ -64,6 +64,15 @@ class HianimeParserTest {
             {"html":"<div class=\"server-item\" data-type=\"sub\" data-server-name=\"ZokoAnime\" data-hash=\"$hash\"></div>"}
         """.trimIndent()
         assertEquals(embedUrl, HianimeParser.parseServerEmbedUrl(serversJson, "sub"))
+        assertEquals(listOf("ZokoAnime" to embedUrl), HianimeParser.parseAllServerEmbedUrls(serversJson, "sub"))
+
+        val multiServerJson = """
+            {"html":"<div class=\"server-item\" data-type=\"sub\" data-server-name=\"BackupSrv\" data-hash=\"${Base64.getEncoder().encodeToString("https://backup.example/s/1".toByteArray())}\"></div><div class=\"server-item\" data-type=\"sub\" data-server-name=\"ZokoAnime\" data-hash=\"$hash\"></div>"}
+        """.trimIndent()
+        val allServers = HianimeParser.parseAllServerEmbedUrls(multiServerJson, "sub")
+        assertEquals(2, allServers.size)
+        assertEquals("ZokoAnime", allServers[0].first)
+        assertEquals("BackupSrv", allServers[1].first)
 
         val rawPayload = """{"src":"https://hls.example.com/master.m3u8","subtitles":[{"src":"https://subs.example.com/en.vtt","label":"English","default":true}]}"""
         val key = "otaku-embed-v1".toByteArray(Charsets.UTF_8)

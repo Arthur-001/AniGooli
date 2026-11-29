@@ -44,6 +44,8 @@ data class PlayerLaunchPayload(
     val streamBundle: EpisodeStreamBundle? = null,
     /** AniList genre names for auto-adding to the offline library. */
     val genres: List<String> = emptyList(),
+    /** Monotonic launch identifier so reopening the same episode is never deduplicated. */
+    val launchId: Long = System.nanoTime(),
 )
 
 /** Concrete [EpisodePlayerNavigator] bound into Hilt [SingletonComponent]. */

@@ -117,23 +117,33 @@ object HianimeParser {
         return episodes.sortedWith(compareBy({ it.episodeNumber.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.episodeNumber }))
     }
 
-    /** Extracts and Base64-decodes the ZokoAnime embed URL for [mode] (`sub` or `dub`). */
-    fun parseServerEmbedUrl(rawResponse: String, mode: String): String? {
+    /** Extracts and Base64-decodes the primary embed URL for [mode] (`sub` or `dub`). */
+    fun parseServerEmbedUrl(rawResponse: String, mode: String): String? =
+        parseAllServerEmbedUrls(rawResponse, mode).firstOrNull()?.second
+
+    /** Extracts and Base64-decodes all server `(serverName, embedUrl)` pairs for [mode], prioritizing `ZokoAnime`. */
+    fun parseAllServerEmbedUrls(rawResponse: String, mode: String): List<Pair<String, String>> {
         val unescaped = rawResponse.replace("\\", "")
         val items = unescaped.split("server-item").drop(1)
         val matchingType = items.filter {
             serverTypeRegex.find(it)?.groupValues?.getOrNull(1)?.equals(mode, ignoreCase = true) == true
         }
-        val preferred = matchingType.firstOrNull {
-            serverNameRegex.find(it)?.groupValues?.getOrNull(1)?.equals("ZokoAnime", ignoreCase = true) == true
-        } ?: matchingType.firstOrNull()
-            ?: return null
+        val decoded = matchingType.mapNotNull { item ->
+            val name = serverNameRegex.find(item)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "HiAnime" }
+            val hash = serverHashRegex.find(item)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val url = if (hash.isNotEmpty()) {
+                runCatching {
+                    String(Base64.getDecoder().decode(hash), Charsets.UTF_8).trim()
+                }.getOrNull()?.takeIf { it.startsWith("http") }
+            } else {
+                null
+            }
+            if (url != null) name to url else null
+        }.distinctBy { it.second }
 
-        val hash = serverHashRegex.find(preferred)?.groupValues?.getOrNull(1)?.trim() ?: return null
-        if (hash.isEmpty()) return null
-        return runCatching {
-            String(Base64.getDecoder().decode(hash), Charsets.UTF_8).trim()
-        }.getOrNull()?.takeIf { it.startsWith("http") }
+        val zoko = decoded.filter { it.first.equals("ZokoAnime", ignoreCase = true) }
+        val others = decoded.filterNot { it.first.equals("ZokoAnime", ignoreCase = true) }
+        return zoko + others
     }
 
     /** Extracts and XOR-deobfuscates `window.__P` from ZokoAnime embed HTML. */

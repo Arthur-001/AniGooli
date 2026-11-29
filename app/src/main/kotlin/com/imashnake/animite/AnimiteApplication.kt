@@ -14,6 +14,7 @@ import coil3.util.DebugLogger
 import com.anigooli.core.logging.AppLog
 import com.anigooli.core.logging.AppLogger
 import com.anigooli.core.logging.CrashHandler
+import com.anigooli.core.logging.MemoryTelemetry
 import com.anigooli.notifications.ReleaseScheduler
 import com.anigooli.streaming.StreamingRepository
 import com.imashnake.animite.api.preferences.PreferencesRepository
@@ -61,7 +62,11 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
         super.onCreate()
         appLogger.initialize(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         CrashHandler.install()
-        AppLog.i(TAG, "App started: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        AppLog.i(
+            TAG,
+            "App started: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) " +
+                MemoryTelemetry.formatMemorySummary(this),
+        )
 
         appScope.launch {
             preferencesRepositoryProvider.get().debuggingLogsEnabled
@@ -76,6 +81,16 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
             runCatching { releaseSchedulerProvider.get().syncSchedule() }
                 .onFailure { AppLog.w(TAG, "Startup release schedule sync failed: ${it.message}", it) }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        AppLog.w(TAG, "onTrimMemory(level=$level) ${MemoryTelemetry.formatMemorySummary(this)}")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        AppLog.w(TAG, "onLowMemory() ${MemoryTelemetry.formatMemorySummary(this)}")
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

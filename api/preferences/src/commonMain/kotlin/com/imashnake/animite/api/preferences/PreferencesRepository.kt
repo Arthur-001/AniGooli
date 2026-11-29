@@ -316,6 +316,14 @@ class PreferencesRepository internal constructor(
         dataStore.setValue(preBufferMaxMbKey, maxMb.coerceIn(500, 4096))
     }
 
+    private val preBufferEnabledKey = booleanPreferencesKey("pre_buffer_enabled")
+    /** Whether automatic video pre-buffering is enabled (default true). */
+    val preBufferEnabled = dataStore.getValue(preBufferEnabledKey, true)
+    /** Persists whether automatic video pre-buffering is enabled. */
+    suspend fun setPreBufferEnabled(enabled: Boolean) {
+        dataStore.setValue(preBufferEnabledKey, enabled)
+    }
+
     private val notificationsEnabledKey = booleanPreferencesKey("notifications_enabled")
     val notificationsEnabled = dataStore.getValue(notificationsEnabledKey, true)
     suspend fun setNotificationsEnabled(enabled: Boolean) {

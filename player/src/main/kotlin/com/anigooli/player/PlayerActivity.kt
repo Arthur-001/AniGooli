@@ -15,7 +15,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.anigooli.core.logging.AppLog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,16 +29,18 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -68,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,7 +90,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -106,17 +108,22 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.PlayerView
+import com.anigooli.core.logging.AppLog
+import com.anigooli.core.logging.MemoryTelemetry
+import com.anigooli.downloads.BufferedRange
 import com.anigooli.streaming.AudioTrack
 import com.anigooli.streaming.StreamSource
 import dagger.hilt.android.AndroidEntryPoint
@@ -125,16 +132,29 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private const val TAG = "PlayerActivity"
 private const val SEEK_DRAG_WINDOW_MS = 90_000f
 private const val DOUBLE_TAP_SEEK_MS = 10_000L
 private const val CONTROLS_AUTO_HIDE_MS = 3_500L
 private const val POSITION_POLL_MS = 100L
+private const val UPDATE_ACTIVE_POS_EVERY_TICKS = 10
 private const val SAVE_PROGRESS_EVERY_TICKS = 50
+private const val HEARTBEAT_EVERY_TICKS = 600
 private const val PIP_RATIO_NUM = 16
 private const val PIP_RATIO_DEN = 9
-private const val MIN_RAM_MS = 15_000
-private const val MIN_RAM_BUFFER_CAP_MS = 30_000
-private const val MAX_RAM_BUFFER_CAP_MS = 120_000
+private const val MIN_ONLINE_BUFFER_MS = 10_000
+private const val MAX_ONLINE_BUFFER_CAP_MS = 45_000
+private const val MIN_LOCAL_BUFFER_MS = 2_000
+private const val MAX_LOCAL_BUFFER_MS = 10_000
+private const val LOCAL_PLAYBACK_START_MS = 250
+private const val LOCAL_PLAYBACK_REBUFFER_MS = 500
+private const val LOCAL_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
+private const val LOCAL_TS_SEARCH_BYTES = 2 * 1024 * 1024
+private const val LOCAL_STALL_TIMEOUT_MS = 3_000L
+private const val MAX_LOCAL_RECOVERY_ATTEMPTS = 2
+private const val ONLINE_STALL_TIMEOUT_MS = 12_000L
+private const val ONLINE_STALL_POLL_STEP_MS = 1_000L
+private const val STALL_ADVANCE_THRESHOLD_MS = 200L
 private const val BYTES_PER_KB = 1024
 private const val REBUFFER_MIN_MS = 1_000
 private const val REBUFFER_AFTER_SEEK_MS = 1_500
@@ -146,6 +166,14 @@ private const val MIN_PINCH_ZOOM = 1.0f
 private const val PERCENT_MAX = 100
 private const val MAX_SYSTEM_BRIGHTNESS = 255f
 private const val DEFAULT_SYSTEM_BRIGHTNESS = 128
+private const val MIN_LOCAL_SEEK_RESUME_GAP_MS = 2_000L
+private const val MIN_SPEED_FLOOR = 0.25f
+private const val BANNER_CLEAR_DELAY_MS = 2_200L
+private const val TAP_PILL_CLEAR_DELAY_MS = 900L
+private const val MAX_POLL_ELAPSED_MULTIPLIER = 3L
+private const val MS_PER_SECOND = 1000L
+private const val SECONDS_PER_MINUTE = 60L
+private const val SECONDS_PER_HOUR = 3600L
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 private enum class GestureHudType { SEEK, VOLUME, BRIGHTNESS, SPEED }
@@ -153,7 +181,8 @@ private enum class GestureHudType { SEEK, VOLUME, BRIGHTNESS, SPEED }
 /**
  * Fullscreen landscape Media3 gesture player supporting touch-drag seek/volume/brightness,
  * double-tap ±10s, long-press 2x speed, pinch-zoom, quality selection, per-anime JP/Dub + Subtitles,
- * live single-slot pre-buffer progress, pre-buffer-reusing Download, PiP, and External MPV launch.
+ * seek-aware disk pre-buffer timeline ranges, automatic same-quality multi-source failover,
+ * resilient offline downloaded playback (zero pre-buffer), PiP, and External MPV launch.
  */
 @AndroidEntryPoint(ComponentActivity::class)
 class PlayerActivity : Hilt_PlayerActivity() {
@@ -167,6 +196,10 @@ class PlayerActivity : Hilt_PlayerActivity() {
         enableEdgeToEdge()
         hideSystemBars()
         initialBrightness = window.attributes.screenBrightness
+        AppLog.i(
+            TAG,
+            "onCreate ${MemoryTelemetry.formatMemorySummary(this, viewModel.preBufferManager.getCacheSizeBytes())}",
+        )
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -177,7 +210,10 @@ class PlayerActivity : Hilt_PlayerActivity() {
                     viewModel = viewModel,
                     onAdjustBrightness = ::setWindowBrightness,
                     onEnterPip = ::enterPip,
-                    onBack = ::finish,
+                    onBack = {
+                        AppLog.i(TAG, "User pressed Back exit")
+                        finish()
+                    },
                 )
             }
         }
@@ -194,9 +230,14 @@ class PlayerActivity : Hilt_PlayerActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
+        AppLog.i(TAG, "PiP mode changed -> $isInPictureInPictureMode")
     }
 
     override fun onDestroy() {
+        AppLog.i(
+            TAG,
+            "onDestroy ${MemoryTelemetry.formatMemorySummary(this, viewModel.preBufferManager.getCacheSizeBytes())}",
+        )
         setWindowBrightness(initialBrightness)
         super.onDestroy()
     }
@@ -215,6 +256,7 @@ class PlayerActivity : Hilt_PlayerActivity() {
 
     private fun enterPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPictureInPictureMode) {
+            AppLog.i(TAG, "Entering Picture-in-Picture mode")
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(PIP_RATIO_NUM, PIP_RATIO_DEN))
                 .build()
@@ -225,7 +267,7 @@ class PlayerActivity : Hilt_PlayerActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-@Suppress("LongMethod", "CognitiveComplexMethod")
+@Suppress("LongMethod", "CognitiveComplexMethod", "CyclomaticComplexMethod")
 private fun PlayerScreen(
     state: PlayerUiState,
     isInPipMode: Boolean,
@@ -239,6 +281,17 @@ private fun PlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
+    val latestState by rememberUpdatedState(state)
+
+    val eventLogger = remember {
+        PlayerEventLogger(
+            context = context,
+            slotProvider = { latestState.activeSlotKey },
+            isLocalProvider = { latestState.isLocalFile },
+            preBufferBytesProvider = { viewModel.preBufferManager.getCacheSizeBytes() },
+        )
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -249,26 +302,12 @@ private fun PlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val exoPlayer = remember {
-        val ramMb = viewModel.preBufferManager.recommendedRamBufferMb()
-        val ramMs = (ramMb * BYTES_PER_KB).coerceIn(MIN_RAM_BUFFER_CAP_MS, MAX_RAM_BUFFER_CAP_MS)
-        val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setTargetBufferBytes(ramMb * BYTES_PER_KB * BYTES_PER_KB)
-            .setBufferDurationsMs(MIN_RAM_MS, ramMs, REBUFFER_MIN_MS, REBUFFER_AFTER_SEEK_MS)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        ExoPlayer.Builder(context, renderersFactory)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+    val exoPlayer = remember(state.isLocalFile) {
+        buildConfiguredExoPlayer(
+            context = context,
+            isLocalFile = state.isLocalFile,
+            onlineRamMb = viewModel.preBufferManager.recommendedRamBufferMb(),
+        )
     }
 
     var isPlaying by remember { mutableStateOf(false) }
@@ -315,7 +354,9 @@ private fun PlayerScreen(
     var knownDurationMs by remember { mutableLongStateOf(0L) }
     var pendingOfflineSeekMs by remember { mutableStateOf<Long?>(null) }
     var hasCheckedInitialEnd by remember { mutableStateOf(false) }
-    val latestState by rememberUpdatedState(state)
+    var localRecoveryAttempt by remember { mutableIntStateOf(0) }
+    var retryNonce by remember { mutableIntStateOf(0) }
+
     val latestTotalDurMs by rememberUpdatedState(maxOf(durationMs, knownDurationMs).coerceAtLeast(0L))
 
     LaunchedEffect(state.preBufferState.totalDurationMs, state.isLocalFile) {
@@ -339,10 +380,10 @@ private fun PlayerScreen(
             limitByFrac < Long.MAX_VALUE -> limitByFrac
             else -> 0L
         }
-        return (bounded - 1_000L).coerceAtLeast(0L)
+        return (bounded - REBUFFER_MIN_MS.toLong()).coerceAtLeast(0L)
     }
 
-    fun seekSafely(targetMs: Long) {
+    fun seekSafely(targetMs: Long, sourceTag: String = "seek") {
         val total = maxOf(durationMs, knownDurationMs).coerceAtLeast(0L)
         val clamped = if (
             !latestState.isLocalFile &&
@@ -362,6 +403,9 @@ private fun PlayerScreen(
         } else {
             targetMs.coerceAtLeast(0L)
         }
+        eventLogger.logUiAction(sourceTag, "target=${clamped}ms")
+        viewModel.onUserSeek(clamped)
+
         val wasEnded = exoPlayer.playbackState == Player.STATE_ENDED
         if (exoPlayer.playbackState == Player.STATE_IDLE || playerErrorText != null) {
             playerErrorText = null
@@ -377,8 +421,9 @@ private fun PlayerScreen(
         currentPosMs = clamped
     }
 
-    // Wire player lifecycle & listener
+    // Wire player lifecycle, listener, and AnalyticsListener
     DisposableEffect(exoPlayer) {
+        exoPlayer.addAnalyticsListener(eventLogger)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -386,12 +431,6 @@ private fun PlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val nowBuffering = playbackState == Player.STATE_BUFFERING
-                if (nowBuffering && !isBuffering) {
-                    AppLog.i(
-                        "PlayerActivity",
-                        "Buffering started at ${exoPlayer.currentPosition}ms (slot=${latestState.activeSlotKey})",
-                    )
-                }
                 isBuffering = nowBuffering
                 if (playbackState == Player.STATE_READY) {
                     hasCheckedInitialEnd = true
@@ -399,6 +438,15 @@ private fun PlayerScreen(
                     val d = exoPlayer.duration.coerceAtLeast(0L)
                     durationMs = d
                     if (d > knownDurationMs) knownDurationMs = d
+                    if (latestState.isLocalFile &&
+                        localRecoveryAttempt == 1 &&
+                        latestState.targetSeekPositionMs > MIN_LOCAL_SEEK_RESUME_GAP_MS &&
+                        d > latestState.targetSeekPositionMs + END_OF_EPISODE_GUARD_MS &&
+                        exoPlayer.currentPosition < MIN_LOCAL_SEEK_RESUME_GAP_MS
+                    ) {
+                        exoPlayer.seekTo(latestState.targetSeekPositionMs)
+                        currentPosMs = latestState.targetSeekPositionMs
+                    }
                     if (!latestState.isLocalFile && offlineCachedOnly && d > 0L && exoPlayer.currentPosition >= d) {
                         val safePos = (d - END_OF_EPISODE_GUARD_MS).coerceAtLeast(0L)
                         exoPlayer.seekTo(safePos)
@@ -423,56 +471,60 @@ private fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                AppLog.e(
-                    "PlayerActivity",
-                    "Playback error [${error.errorCodeName}/${error.errorCode}] " +
-                        "(slot=${latestState.activeSlotKey}): ${error.message}",
-                    error,
-                )
-                val isNetworkErr = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-                val hasCachedData = !latestState.isLocalFile && (
-                    latestState.preBufferState.bufferedBytes > 0L ||
+                val activePos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                if (!latestState.isLocalFile) {
+                    val isNetworkErr = isRecoverableStreamError(error)
+                    val hasCachedData = latestState.preBufferState.bufferedBytes > 0L ||
                         viewModel.preBufferManager.hasCachedDataForSlot(latestState.activeSlotKey)
-                    )
-                if (isNetworkErr && hasCachedData) {
-                    if (!offlineCachedOnly) {
-                        val activePos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
-                        val resumeSourcePos = if (activePos > 0L) activePos else latestState.targetSeekPositionMs
-                        val limit = maxOfflineSeekMs()
-                        pendingOfflineSeekMs = if (limit > 0L) resumeSourcePos.coerceAtMost(limit) else resumeSourcePos
-                        offlineCachedOnly = true
+                    if (isNetworkErr && !latestState.areSameQualitySourcesExhausted && !offlineCachedOnly) {
+                        tapIndicatorText = "Switching source..."
                         playerErrorText = null
-                        tapIndicatorText = "Offline • Playing pre-buffered section"
-                    } else {
-                        playerErrorText = null
-                        tapIndicatorText = "Pre-buffered section ended"
+                        viewModel.tryFailoverSource(activePos, error.errorCodeName)
+                        return
                     }
+                    if (isNetworkErr && hasCachedData) {
+                        if (!offlineCachedOnly) {
+                            val resumePos = if (activePos > 0L) activePos else latestState.targetSeekPositionMs
+                            val limit = maxOfflineSeekMs()
+                            pendingOfflineSeekMs = if (limit > 0L) resumePos.coerceAtMost(limit) else resumePos
+                            offlineCachedOnly = true
+                            playerErrorText = null
+                            tapIndicatorText = "Offline • Playing pre-buffered section"
+                        } else {
+                            playerErrorText = null
+                            tapIndicatorText = "Pre-buffered section ended"
+                        }
+                        return
+                    }
+                } else if (localRecoveryAttempt < MAX_LOCAL_RECOVERY_ATTEMPTS) {
+                    eventLogger.logUiAction("local_error_recover", "attempt=${localRecoveryAttempt + 1}")
+                    localRecoveryAttempt++
                     return
                 }
-                playerErrorText = error.localizedMessage ?: "Playback failed"
+                playerErrorText = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
-            viewModel.savePlaybackProgress(
-                positionMs = exoPlayer.currentPosition,
-                durationMs = maxOf(exoPlayer.duration.coerceAtLeast(0L), knownDurationMs),
-                activeWatchDeltaMs = pendingActiveWatchMs,
-            )
+            if (hasCheckedInitialEnd || exoPlayer.currentPosition > 0L) {
+                viewModel.savePlaybackProgress(
+                    positionMs = exoPlayer.currentPosition,
+                    durationMs = maxOf(exoPlayer.duration.coerceAtLeast(0L), knownDurationMs),
+                    activeWatchDeltaMs = pendingActiveWatchMs,
+                )
+            }
             pendingActiveWatchMs = 0L
             exoPlayer.removeListener(listener)
+            exoPlayer.removeAnalyticsListener(eventLogger)
             exoPlayer.release()
         }
     }
 
-    // Reset offline-mode and duration tracking only when changing stream/file
-    LaunchedEffect(state.selectedSource, state.localVideoPath, state.isLocalFile) {
+    // Reset transient playback tracking when stream/file/launch changes
+    LaunchedEffect(state.selectedSource, state.localVideoPath, state.isLocalFile, state.launchId) {
         offlineCachedOnly = false
         hasCheckedInitialEnd = false
+        localRecoveryAttempt = 0
         durationMs = 0L
         currentPosMs = 0L
         bufferedPosMs = 0L
@@ -486,8 +538,16 @@ private fun PlayerScreen(
         pendingOfflineSeekMs = null
     }
 
-    // Prepare media source whenever stream source, file, or offline cached-only fallback changes
-    LaunchedEffect(state.selectedSource, state.localVideoPath, state.isLocalFile, offlineCachedOnly) {
+    // Prepare media source whenever stream source, local file, recovery attempt, or retry changes
+    LaunchedEffect(
+        state.selectedSource,
+        state.localVideoPath,
+        state.isLocalFile,
+        state.launchId,
+        offlineCachedOnly,
+        localRecoveryAttempt,
+        retryNonce,
+    ) {
         playerErrorText = null
         if (state.isLocalFile) {
             val path = state.localVideoPath ?: return@LaunchedEffect
@@ -497,23 +557,12 @@ private fun PlayerScreen(
                 playerErrorText = "Downloaded video file not found"
                 return@LaunchedEffect
             }
-            val dataFactory = DefaultDataSource.Factory(context)
-            val mediaUri = Uri.fromFile(localFile)
-            val finalSource = if (path.endsWith(".m3u8", ignoreCase = true)) {
-                HlsMediaSource.Factory(dataFactory)
-                    .createMediaSource(
-                        MediaItem.Builder()
-                            .setUri(mediaUri)
-                            .setMimeType(MimeTypes.APPLICATION_M3U8)
-                            .build()
-                    )
+            val finalSource = buildLocalMediaSource(localFile, path, localRecoveryAttempt)
+            val startPosMs = if (localRecoveryAttempt == 0) {
+                state.targetSeekPositionMs.coerceAtLeast(0L)
             } else {
-                val extractorsFactory = DefaultExtractorsFactory()
-                    .setConstantBitrateSeekingEnabled(true)
-                ProgressiveMediaSource.Factory(dataFactory, extractorsFactory)
-                    .createMediaSource(MediaItem.fromUri(mediaUri))
+                0L
             }
-            val startPosMs = state.targetSeekPositionMs.coerceAtLeast(0L)
             if (startPosMs > 0L) {
                 exoPlayer.setMediaSource(finalSource, startPosMs)
             } else {
@@ -523,11 +572,13 @@ private fun PlayerScreen(
             exoPlayer.prepare()
         } else {
             val source = state.selectedSource ?: return@LaunchedEffect
+            val usePreBufferCache = state.isPreBufferEnabled ||
+                viewModel.preBufferManager.hasCachedDataForSlot(state.activeSlotKey)
             val dataFactory = viewModel.preBufferManager.createDataSourceFactory(
                 userAgent = state.userAgent,
                 referer = source.referer,
                 origin = source.origin,
-                slotKeyOverride = state.activeSlotKey,
+                slotKeyOverride = if (usePreBufferCache) state.activeSlotKey else null,
                 offlineCachedOnlyProvider = { offlineCachedOnly },
             )
             val builder = MediaItem.Builder().setUri(source.url.toUri())
@@ -559,11 +610,77 @@ private fun PlayerScreen(
         }
     }
 
+    // Local downloaded playback stall watchdog: auto-recovers within 3s instead of spinning indefinitely
+    LaunchedEffect(state.isLocalFile, isBuffering, localRecoveryAttempt, state.localVideoPath, state.launchId) {
+        if (state.isLocalFile && isBuffering && playerErrorText == null && !state.isLoading) {
+            delay(LOCAL_STALL_TIMEOUT_MS)
+            if (exoPlayer.playbackState == Player.STATE_BUFFERING && playerErrorText == null) {
+                if (localRecoveryAttempt < MAX_LOCAL_RECOVERY_ATTEMPTS) {
+                    val nextAttempt = localRecoveryAttempt + 1
+                    AppLog.w(
+                        TAG,
+                        "Local playback stalled >${LOCAL_STALL_TIMEOUT_MS}ms; triggering recovery attempt $nextAttempt",
+                    )
+                    localRecoveryAttempt = nextAttempt
+                } else {
+                    isBuffering = false
+                    playerErrorText = "Unable to decode downloaded video in built-in player."
+                    AppLog.e(
+                        TAG,
+                        "Local playback failed after $MAX_LOCAL_RECOVERY_ATTEMPTS recoveries: ${state.localVideoPath}",
+                    )
+                }
+            }
+        }
+    }
+
+    // Online buffering stall watchdog: auto-fails over to another same-quality source if frozen >12s
+    LaunchedEffect(
+        state.isLocalFile,
+        isBuffering,
+        state.selectedSource,
+        state.isFailoverInProgress,
+        state.areSameQualitySourcesExhausted,
+        offlineCachedOnly,
+    ) {
+        if (!state.isLocalFile &&
+            isBuffering &&
+            !state.isLoading &&
+            !state.isFailoverInProgress &&
+            !state.areSameQualitySourcesExhausted &&
+            !offlineCachedOnly &&
+            playerErrorText == null &&
+            state.errorMessage == null
+        ) {
+            var stalledMs = 0L
+            var baselinePos = exoPlayer.currentPosition
+            while (stalledMs < ONLINE_STALL_TIMEOUT_MS) {
+                delay(ONLINE_STALL_POLL_STEP_MS)
+                val nowPos = exoPlayer.currentPosition
+                if (exoPlayer.playbackState != Player.STATE_BUFFERING || exoPlayer.isPlaying) {
+                    return@LaunchedEffect
+                }
+                if (nowPos > baselinePos + STALL_ADVANCE_THRESHOLD_MS) {
+                    baselinePos = nowPos
+                    stalledMs = 0L
+                } else {
+                    stalledMs += ONLINE_STALL_POLL_STEP_MS
+                }
+            }
+            AppLog.w(
+                TAG,
+                "Online buffering stalled >${ONLINE_STALL_TIMEOUT_MS}ms at ${baselinePos}ms; triggering failover " +
+                    MemoryTelemetry.formatMemorySummary(context, viewModel.preBufferManager.getCacheSizeBytes()),
+            )
+            viewModel.tryFailoverSource(baselinePos, "Buffering stall")
+        }
+    }
+
     // Apply per-anime subtitle toggle immediately without reloading video
-    LaunchedEffect(state.subtitlesEnabled, state.selectedSource, state.localVideoPath) {
+    LaunchedEffect(state.isSubtitlesEnabled, state.selectedSource, state.localVideoPath) {
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !state.subtitlesEnabled)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !state.isSubtitlesEnabled)
             .setPreferredTextLanguage("en")
             .build()
     }
@@ -573,13 +690,13 @@ private fun PlayerScreen(
         exoPlayer.setPlaybackSpeed(state.playbackSpeed)
     }
 
-    // Poll position and periodically save resume timestamp & active watch time
+    // Poll position, sync active playhead, periodically save progress, and log memory heartbeats
     LaunchedEffect(exoPlayer) {
         var tick = 0
         var lastPollMs = System.currentTimeMillis()
         while (true) {
             val now = System.currentTimeMillis()
-            val elapsed = (now - lastPollMs).coerceIn(0L, POSITION_POLL_MS * 3)
+            val elapsed = (now - lastPollMs).coerceIn(0L, POSITION_POLL_MS * MAX_POLL_ELAPSED_MULTIPLIER)
             lastPollMs = now
 
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -588,10 +705,13 @@ private fun PlayerScreen(
             if (d > knownDurationMs) knownDurationMs = d
             bufferedPosMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
             if (exoPlayer.isPlaying) {
-                val speed = exoPlayer.playbackParameters.speed.coerceAtLeast(0.25f)
+                val speed = exoPlayer.playbackParameters.speed.coerceAtLeast(MIN_SPEED_FLOOR)
                 pendingActiveWatchMs += (elapsed * speed).toLong()
             }
             tick++
+            if (tick % UPDATE_ACTIVE_POS_EVERY_TICKS == 0) {
+                viewModel.updateActivePosition(currentPosMs)
+            }
             if (tick % SAVE_PROGRESS_EVERY_TICKS == 0 && exoPlayer.isPlaying) {
                 viewModel.savePlaybackProgress(
                     positionMs = currentPosMs,
@@ -599,6 +719,14 @@ private fun PlayerScreen(
                     activeWatchDeltaMs = pendingActiveWatchMs,
                 )
                 pendingActiveWatchMs = 0L
+            }
+            if (tick % HEARTBEAT_EVERY_TICKS == 0) {
+                eventLogger.logHeartbeat(
+                    posMs = currentPosMs,
+                    durMs = maxOf(durationMs, knownDurationMs),
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                )
             }
             delay(POSITION_POLL_MS)
         }
@@ -615,13 +743,13 @@ private fun PlayerScreen(
     // Auto-clear transient banners & double-tap pills
     LaunchedEffect(state.statusBanner) {
         if (state.statusBanner != null) {
-            delay(2_200L)
+            delay(BANNER_CLEAR_DELAY_MS)
             viewModel.clearStatusBanner()
         }
     }
     LaunchedEffect(tapIndicatorText) {
         if (tapIndicatorText != null) {
-            delay(800L)
+            delay(TAP_PILL_CLEAR_DELAY_MS)
             tapIndicatorText = null
         }
     }
@@ -643,6 +771,9 @@ private fun PlayerScreen(
                 }
             },
             update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
                 view.resizeMode = state.aspectMode.media3ResizeMode
                 view.keepScreenOn = isPlaying
             },
@@ -668,12 +799,13 @@ private fun PlayerScreen(
                                 onDoubleTap = { offset ->
                                     val width = viewportSize.width.coerceAtLeast(1)
                                     val delta = if (offset.x < width / 2f) -DOUBLE_TAP_SEEK_MS else DOUBLE_TAP_SEEK_MS
-                                    seekSafely(exoPlayer.currentPosition + delta)
+                                    seekSafely(exoPlayer.currentPosition + delta, "double_tap_seek")
                                     tapIndicatorText = if (delta < 0) "-10s" else "+10s"
                                 },
                                 onLongPress = {
                                     activeHud = GestureHudType.SPEED
                                     exoPlayer.setPlaybackSpeed(FAST_FORWARD_HOLD_SPEED)
+                                    eventLogger.logUiAction("hold_2x_speed")
                                 },
                                 onPress = {
                                     tryAwaitRelease()
@@ -702,7 +834,9 @@ private fun PlayerScreen(
                                             dragStartX = startOffset.x
                                             accumulatedX = 0f
                                             startPosMs = exoPlayer.currentPosition
-                                            accumulatedVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
+                                            accumulatedVol = audioManager
+                                                .getStreamVolume(AudioManager.STREAM_MUSIC)
+                                                .toFloat() / maxVolume
                                             accumulatedBright = brightnessLevel
                                         },
                                         onDrag = { change, dragAmount ->
@@ -710,7 +844,9 @@ private fun PlayerScreen(
                                             val width = viewportSize.width.coerceAtLeast(1).toFloat()
                                             val height = viewportSize.height.coerceAtLeast(1).toFloat()
                                             if (dragType == null) {
-                                                dragType = if (kotlin.math.abs(dragAmount.x) >= kotlin.math.abs(dragAmount.y)) {
+                                                dragType = if (
+                                                    kotlin.math.abs(dragAmount.x) >= kotlin.math.abs(dragAmount.y)
+                                                ) {
                                                     GestureHudType.SEEK
                                                 } else if (dragStartX < width * HALF_SCREEN_RATIO) {
                                                     GestureHudType.BRIGHTNESS
@@ -732,14 +868,18 @@ private fun PlayerScreen(
                                                     }
                                                 }
                                                 GestureHudType.BRIGHTNESS -> {
-                                                    accumulatedBright = (accumulatedBright - dragAmount.y / height).coerceIn(0.01f, 1f)
+                                                    accumulatedBright =
+                                                        (accumulatedBright - dragAmount.y / height).coerceIn(0.01f, 1f)
                                                     brightnessLevel = accumulatedBright
                                                     onAdjustBrightness(accumulatedBright)
                                                 }
                                                 GestureHudType.VOLUME -> {
-                                                    accumulatedVol = (accumulatedVol - dragAmount.y / height).coerceIn(0f, 1f)
+                                                    accumulatedVol =
+                                                        (accumulatedVol - dragAmount.y / height).coerceIn(0f, 1f)
                                                     volumeLevel = accumulatedVol
-                                                    val step = (accumulatedVol * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                                    val step = (accumulatedVol * maxVolume)
+                                                        .roundToInt()
+                                                        .coerceIn(0, maxVolume)
                                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
                                                 }
                                                 else -> {}
@@ -747,7 +887,7 @@ private fun PlayerScreen(
                                         },
                                         onDragEnd = {
                                             if (dragType == GestureHudType.SEEK) {
-                                                seekSafely(seekPreviewMs)
+                                                seekSafely(seekPreviewMs, "swipe_seek")
                                             }
                                             dragType = null
                                             activeHud = null
@@ -766,7 +906,8 @@ private fun PlayerScreen(
                                             if (pressedCount >= 2) {
                                                 val zoom = event.calculateZoom()
                                                 if (zoom != 1f) {
-                                                    pinchScale = (pinchScale * zoom).coerceIn(MIN_PINCH_ZOOM, MAX_PINCH_ZOOM)
+                                                    pinchScale =
+                                                        (pinchScale * zoom).coerceIn(MIN_PINCH_ZOOM, MAX_PINCH_ZOOM)
                                                     event.changes.forEach { it.consume() }
                                                 }
                                             }
@@ -778,8 +919,10 @@ private fun PlayerScreen(
             )
         }
 
-        // Loading / Buffering spinner
-        if (isBuffering || state.isLoading) {
+        val activeError = state.errorMessage ?: playerErrorText
+
+        // Loading / Buffering spinner (hidden once a fatal error card is displayed)
+        if ((isBuffering || state.isLoading || state.isFailoverInProgress) && activeError == null) {
             CircularProgressIndicator(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center),
@@ -806,7 +949,12 @@ private fun PlayerScreen(
                         GestureHudType.VOLUME -> "Volume ${(volumeLevel * PERCENT_MAX).roundToInt()}%"
                         GestureHudType.SPEED -> "2.0x Speed >>"
                     }
-                    Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = label,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
                     if (hud == GestureHudType.BRIGHTNESS || hud == GestureHudType.VOLUME) {
                         Spacer(Modifier.height(10.dp))
                         LinearProgressIndicator(
@@ -842,7 +990,7 @@ private fun PlayerScreen(
             }
         }
 
-        // Transient status banner (e.g. "Quality: 1080p", "Download started")
+        // Transient status banner
         state.statusBanner?.let { banner ->
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -860,25 +1008,46 @@ private fun PlayerScreen(
             }
         }
 
-        // Error overlay
-        (state.errorMessage ?: playerErrorText)?.let { err ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-            ) {
-                Text(
-                    text = err,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
+        // Actionable Error Overlay
+        if (activeError != null) {
+            PlayerErrorCard(
+                message = activeError,
+                isLocalFile = state.isLocalFile,
+                hasMultipleQualities = !state.isLocalFile && state.sources.size > 1,
+                onRetry = {
+                    eventLogger.logUiAction("error_retry", "local=${state.isLocalFile}")
+                    playerErrorText = null
+                    if (state.isLocalFile) {
+                        localRecoveryAttempt = 0
+                        isBuffering = true
+                        retryNonce++
+                    } else {
+                        isBuffering = true
+                        viewModel.retryPlayback(currentPosMs)
+                        retryNonce++
+                    }
+                },
+                onSwitchQuality = {
+                    eventLogger.logUiAction("error_switch_quality")
+                    showQualitySheet = true
+                },
+                onOpenMpv = {
+                    eventLogger.logUiAction("error_open_mpv")
+                    exoPlayer.pause()
+                    if (!viewModel.openInMpv()) {
+                        Toast.makeText(context, R.string.player_mpv_missing, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
-        // Compose subtitle overlay (renders parsed VTT/SRT/ASS cues + live style preview)
-        if (((state.subtitlesEnabled && state.subtitleCues.isNotEmpty()) || showSubtitleStylePanel) && !isInPipMode) {
-            val activeLines = remember(currentPosMs, state.subtitleCues, state.subtitlesEnabled) {
-                if (state.subtitlesEnabled) {
+        // Compose subtitle overlay
+        if (((state.isSubtitlesEnabled && state.subtitleCues.isNotEmpty()) || showSubtitleStylePanel) &&
+            !isInPipMode
+        ) {
+            val activeLines = remember(currentPosMs, state.subtitleCues, state.isSubtitlesEnabled) {
+                if (state.isSubtitlesEnabled) {
                     SubtitleParser.activeCueTexts(state.subtitleCues, currentPosMs)
                 } else {
                     emptyList()
@@ -906,7 +1075,10 @@ private fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .clip(CircleShape)
-                            .clickable { isLocked = false },
+                            .clickable {
+                                eventLogger.logUiAction("unlock_controls")
+                                isLocked = false
+                            },
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -928,25 +1100,30 @@ private fun PlayerScreen(
                     onBack = onBack,
                     onPlayPause = {
                         if (exoPlayer.playbackState == Player.STATE_IDLE || playerErrorText != null) {
-                            seekSafely(currentPosMs)
+                            eventLogger.logUiAction("play_retry")
+                            seekSafely(currentPosMs, "play_retry")
                         } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                            seekSafely(0L)
+                            eventLogger.logUiAction("replay")
+                            seekSafely(0L, "replay")
                             exoPlayer.play()
                         } else if (exoPlayer.isPlaying) {
+                            eventLogger.logUiAction("pause", "pos=${exoPlayer.currentPosition}ms")
                             exoPlayer.pause()
                         } else {
+                            eventLogger.logUiAction("play", "pos=${exoPlayer.currentPosition}ms")
                             exoPlayer.play()
                         }
                     },
                     onSeekBy = { delta ->
-                        seekSafely(exoPlayer.currentPosition + delta)
+                        seekSafely(exoPlayer.currentPosition + delta, "button_seek")
                     },
                     onSeekTo = { target ->
-                        seekSafely(target)
+                        seekSafely(target, "seek_bar")
                     },
                     onPrevEpisode = {
                         val idx = state.allEpisodes.indexOf(state.episode)
                         if (idx > 0) {
+                            eventLogger.logUiAction("prev_episode", "to=${state.allEpisodes[idx - 1]}")
                             viewModel.savePlaybackProgress(
                                 positionMs = exoPlayer.currentPosition,
                                 durationMs = maxOf(durationMs, knownDurationMs),
@@ -959,6 +1136,7 @@ private fun PlayerScreen(
                     onNextEpisode = {
                         val idx = state.allEpisodes.indexOf(state.episode)
                         if (idx in 0 until state.allEpisodes.lastIndex) {
+                            eventLogger.logUiAction("next_episode", "to=${state.allEpisodes[idx + 1]}")
                             viewModel.savePlaybackProgress(
                                 positionMs = exoPlayer.currentPosition,
                                 durationMs = maxOf(durationMs, knownDurationMs),
@@ -968,21 +1146,41 @@ private fun PlayerScreen(
                             viewModel.navigateEpisode(state.allEpisodes[idx + 1])
                         }
                     },
-                    onLock = { isLocked = true },
+                    onLock = {
+                        eventLogger.logUiAction("lock_controls")
+                        isLocked = true
+                    },
                     onPip = onEnterPip,
-                    onDownload = { showDownloadSheet = true },
+                    onDownload = {
+                        eventLogger.logUiAction("open_download_sheet")
+                        showDownloadSheet = true
+                    },
                     onOpenMpv = {
+                        eventLogger.logUiAction("open_mpv")
                         exoPlayer.pause()
                         if (!viewModel.openInMpv()) {
                             Toast.makeText(context, R.string.player_mpv_missing, Toast.LENGTH_SHORT).show()
                         }
                     },
-                    onOpenQuality = { showQualitySheet = true },
-                    onOpenAudioSubs = { showAudioSubSheet = true },
-                    onOpenSubtitleStyle = { showSubtitleStylePanel = true },
-                    onOpenSpeed = { showSpeedSheet = true },
+                    onOpenQuality = {
+                        eventLogger.logUiAction("open_quality_sheet")
+                        showQualitySheet = true
+                    },
+                    onOpenAudioSubs = {
+                        eventLogger.logUiAction("open_audio_sub_sheet")
+                        showAudioSubSheet = true
+                    },
+                    onOpenSubtitleStyle = {
+                        eventLogger.logUiAction("open_subtitle_style")
+                        showSubtitleStylePanel = true
+                    },
+                    onOpenSpeed = {
+                        eventLogger.logUiAction("open_speed_sheet")
+                        showSpeedSheet = true
+                    },
                     onCycleAspect = {
                         pinchScale = 1f
+                        eventLogger.logUiAction("cycle_aspect")
                         viewModel.cycleAspectMode()
                     },
                 )
@@ -1011,14 +1209,17 @@ private fun PlayerScreen(
             hasSubtitle = hasSub,
             onDownloadBoth = {
                 showDownloadSheet = false
+                eventLogger.logUiAction("download_both")
                 viewModel.downloadCurrentEpisode(includeSubtitle = true)
             },
             onDownloadVideoOnly = {
                 showDownloadSheet = false
+                eventLogger.logUiAction("download_video_only")
                 viewModel.downloadCurrentEpisode(includeSubtitle = false)
             },
             onDownloadSubtitleOnly = {
                 showDownloadSheet = false
+                eventLogger.logUiAction("download_subtitle_only")
                 viewModel.downloadSubtitleOnly()
             },
             onDismiss = { showDownloadSheet = false },
@@ -1031,6 +1232,7 @@ private fun PlayerScreen(
             selected = state.selectedSource,
             onSelect = { src ->
                 showQualitySheet = false
+                eventLogger.logUiAction("select_quality", "${src.qualityLabel}/${src.serverName}")
                 viewModel.selectQuality(src, exoPlayer.currentPosition)
             },
             onDismiss = { showQualitySheet = false },
@@ -1040,13 +1242,17 @@ private fun PlayerScreen(
     if (showAudioSubSheet) {
         AudioSubPickerSheet(
             audioTrack = state.audioTrack,
-            subtitlesEnabled = state.subtitlesEnabled,
+            subtitlesEnabled = state.isSubtitlesEnabled,
             isLocalFile = state.isLocalFile,
             onSelectAudio = { track ->
                 showAudioSubSheet = false
+                eventLogger.logUiAction("select_audio", track.name)
                 viewModel.switchAudioTrack(track, exoPlayer.currentPosition)
             },
-            onToggleSubtitles = viewModel::setSubtitlesEnabled,
+            onToggleSubtitles = { enabled ->
+                eventLogger.logUiAction("toggle_subtitles", "$enabled")
+                viewModel.setSubtitlesEnabled(enabled)
+            },
             onOpenSubtitleStyle = {
                 showAudioSubSheet = false
                 showSubtitleStylePanel = true
@@ -1059,6 +1265,7 @@ private fun PlayerScreen(
         SpeedPickerSheet(
             currentSpeed = state.playbackSpeed,
             onSelectSpeed = { spd ->
+                eventLogger.logUiAction("select_speed", "${spd}x")
                 viewModel.setPlaybackSpeed(spd)
                 showSpeedSheet = false
             },
@@ -1067,8 +1274,131 @@ private fun PlayerScreen(
     }
 }
 
+private fun buildConfiguredExoPlayer(
+    context: Context,
+    isLocalFile: Boolean,
+    onlineRamMb: Int,
+): ExoPlayer {
+    val loadControl = if (isLocalFile) {
+        DefaultLoadControl.Builder()
+            .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+            .setTargetBufferBytes(LOCAL_TARGET_BUFFER_BYTES)
+            .setBufferDurationsMs(
+                MIN_LOCAL_BUFFER_MS,
+                MAX_LOCAL_BUFFER_MS,
+                LOCAL_PLAYBACK_START_MS,
+                LOCAL_PLAYBACK_REBUFFER_MS,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    } else {
+        val ramMs = (onlineRamMb * BYTES_PER_KB).coerceIn(MIN_ONLINE_BUFFER_MS, MAX_ONLINE_BUFFER_CAP_MS)
+        DefaultLoadControl.Builder()
+            .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+            .setTargetBufferBytes(onlineRamMb * BYTES_PER_KB * BYTES_PER_KB)
+            .setBufferDurationsMs(MIN_ONLINE_BUFFER_MS, ramMs, REBUFFER_MIN_MS, REBUFFER_AFTER_SEEK_MS)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+    }
+    val renderersFactory = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+    return ExoPlayer.Builder(context, renderersFactory)
+        .setLoadControl(loadControl)
+        .setAudioAttributes(audioAttributes, true)
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+}
+
+private fun buildLocalMediaSource(
+    localFile: File,
+    path: String,
+    recoveryAttempt: Int,
+): MediaSource {
+    val dataFactory = FileDataSource.Factory()
+    val mediaUri = Uri.fromFile(localFile)
+    return if (path.endsWith(".m3u8", ignoreCase = true)) {
+        HlsMediaSource.Factory(dataFactory).createMediaSource(
+            MediaItem.Builder()
+                .setUri(mediaUri)
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .build(),
+        )
+    } else {
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(recoveryAttempt < MAX_LOCAL_RECOVERY_ATTEMPTS)
+            .setTsExtractorTimestampSearchBytes(LOCAL_TS_SEARCH_BYTES)
+            .setTsExtractorFlags(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+            )
+        ProgressiveMediaSource.Factory(dataFactory, extractorsFactory)
+            .createMediaSource(MediaItem.fromUri(mediaUri))
+    }
+}
+
+private fun isRecoverableStreamError(error: PlaybackException): Boolean =
+    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+        error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-@Suppress("LongParameterList")
+private fun PlayerErrorCard(
+    message: String,
+    isLocalFile: Boolean,
+    hasMultipleQualities: Boolean,
+    onRetry: () -> Unit,
+    onSwitchQuality: () -> Unit,
+    onOpenMpv: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = modifier
+            .padding(24.dp)
+            .widthIn(max = 460.dp),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(18.dp),
+        ) {
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onRetry) {
+                    Text(if (isLocalFile) "Retry from Start" else "Retry")
+                }
+                if (hasMultipleQualities) {
+                    OutlinedButton(onClick = onSwitchQuality) {
+                        Text("Switch Quality")
+                    }
+                }
+                OutlinedButton(onClick = onOpenMpv) {
+                    Text("Open in MPV")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("LongParameterList", "LongMethod")
 private fun PlayerControlsOverlay(
     state: PlayerUiState,
     isPlaying: Boolean,
@@ -1094,6 +1424,8 @@ private fun PlayerControlsOverlay(
     val epIdx = state.allEpisodes.indexOf(state.episode)
     val hasPrev = epIdx > 0
     val hasNext = epIdx in 0 until state.allEpisodes.lastIndex
+    val showPreBufferUi = !state.isLocalFile &&
+        (state.isPreBufferEnabled || state.preBufferState.bufferedRanges.isNotEmpty())
 
     Box(
         modifier = Modifier
@@ -1125,7 +1457,7 @@ private fun PlayerControlsOverlay(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!state.isLocalFile && state.preBufferState.capBytes > 0L) {
+                if (showPreBufferUi && state.preBufferState.capBytes > 0L) {
                     val pct = if (state.preBufferState.isComplete) {
                         PERCENT_MAX
                     } else {
@@ -1178,7 +1510,12 @@ private fun PlayerControlsOverlay(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isPlaying) {
-                        Text("II", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "II",
+                            color = Color.White,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
@@ -1210,8 +1547,9 @@ private fun PlayerControlsOverlay(
                     currentPosMs = currentPosMs,
                     durationMs = durationMs,
                     bufferedPosMs = bufferedPosMs,
+                    bufferedRanges = if (showPreBufferUi) state.preBufferState.bufferedRanges else emptyList(),
                     preBufferFraction = state.preBufferState.progressFraction,
-                    showPreBuffer = !state.isLocalFile && state.preBufferState.capBytes > 0L,
+                    showPreBuffer = showPreBufferUi && state.preBufferState.capBytes > 0L,
                     onSeekTo = onSeekTo,
                     modifier = Modifier.weight(1f),
                 )
@@ -1231,7 +1569,7 @@ private fun PlayerControlsOverlay(
                     )
                 }
                 val audioLabel = if (state.audioTrack == AudioTrack.ENGLISH_DUB) "EN Dub" else "Japanese"
-                val subLabel = if (state.subtitlesEnabled) "Sub ON" else "Sub OFF"
+                val subLabel = if (state.isSubtitlesEnabled) "Sub ON" else "Sub OFF"
                 ControlPillButton(
                     label = "$audioLabel • $subLabel",
                     onClick = onOpenAudioSubs,
@@ -1254,10 +1592,12 @@ private fun PlayerControlsOverlay(
 }
 
 @Composable
+@Suppress("LongParameterList")
 private fun VideoSeekBar(
     currentPosMs: Long,
     durationMs: Long,
     bufferedPosMs: Long,
+    bufferedRanges: List<BufferedRange>,
     preBufferFraction: Float,
     showPreBuffer: Boolean,
     onSeekTo: (Long) -> Unit,
@@ -1265,7 +1605,8 @@ private fun VideoSeekBar(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val trackBgColor = Color.White.copy(alpha = 0.20f)
-    val preBufferColor = Color.White.copy(alpha = 0.55f)
+    val exoBufferColor = Color.White.copy(alpha = 0.35f)
+    val preBufferColor = Color.White.copy(alpha = 0.60f)
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -1275,8 +1616,13 @@ private fun VideoSeekBar(
     val currentFraction = if (durationMs > 0L) {
         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val exoBufferedFraction = if (durationMs > 0L) {
+        (bufferedPosMs.toFloat() / durationMs.toFloat()).coerceIn(currentFraction, 1f)
+    } else 0f
     val displayFraction = if (isDragging) dragFraction else currentFraction
-    val preBufEnd = if (showPreBuffer) preBufferFraction.coerceIn(0f, 1f) else 0f
+    val fallbackPreBufEnd = if (showPreBuffer && bufferedRanges.isEmpty()) {
+        preBufferFraction.coerceIn(0f, 1f)
+    } else 0f
 
     Canvas(
         modifier = modifier
@@ -1318,6 +1664,7 @@ private fun VideoSeekBar(
         val trackTop = centerY - trackHeight / 2f
         val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
         val width = size.width
+        val minTipPx = 2.dp.toPx()
 
         // Unbuffered track background
         drawRoundRect(
@@ -1327,17 +1674,45 @@ private fun VideoSeekBar(
             cornerRadius = radius,
         )
 
-        // Pre-buffered section (light gray)
-        if (preBufEnd > 0f) {
+        // ExoPlayer live ahead-of-playhead buffer
+        if (exoBufferedFraction > currentFraction) {
+            val startX = width * currentFraction
+            val bufW = (width * exoBufferedFraction - startX).coerceAtLeast(minTipPx)
             drawRoundRect(
-                color = preBufferColor,
-                topLeft = Offset(0f, trackTop),
-                size = Size(width * preBufEnd, trackHeight),
+                color = exoBufferColor,
+                topLeft = Offset(startX, trackTop),
+                size = Size(bufW.coerceAtMost(width - startX), trackHeight),
                 cornerRadius = radius,
             )
         }
 
-        // Watched section (thin purple bar) connected directly to the circle thumb with no gap
+        // Exact seek-aware pre-buffered range intervals (e.g. starting at 4:30 -> end)
+        if (showPreBuffer) {
+            if (bufferedRanges.isNotEmpty()) {
+                for (range in bufferedRanges) {
+                    val startX = (width * range.startFraction.coerceIn(0f, 1f))
+                    val rawW = width * (range.endFraction.coerceIn(0f, 1f) - range.startFraction.coerceIn(0f, 1f))
+                    val drawW = rawW.coerceAtLeast(minTipPx).coerceAtMost((width - startX).coerceAtLeast(0f))
+                    if (drawW > 0f) {
+                        drawRoundRect(
+                            color = preBufferColor,
+                            topLeft = Offset(startX, trackTop),
+                            size = Size(drawW, trackHeight),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+            } else if (fallbackPreBufEnd > 0f) {
+                drawRoundRect(
+                    color = preBufferColor,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(width * fallbackPreBufEnd, trackHeight),
+                    cornerRadius = radius,
+                )
+            }
+        }
+
+        // Watched section
         val watchedWidth = width * displayFraction
         if (watchedWidth > 0f) {
             drawRoundRect(
@@ -1348,7 +1723,7 @@ private fun VideoSeekBar(
             )
         }
 
-        // Bold filled circle thumb (no vertical line, no gap)
+        // Circle thumb
         val thumbRadius = if (isDragging) 8.dp.toPx() else 6.5.dp.toPx()
         val thumbX = watchedWidth.coerceIn(thumbRadius, (width - thumbRadius).coerceAtLeast(thumbRadius))
         drawCircle(
@@ -1364,7 +1739,6 @@ private fun MinimizePopoutIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.size(22.dp)) {
         val strokePx = 2.dp.toPx()
         val corner = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
-        // Outer window frame
         drawRoundRect(
             color = tint,
             topLeft = Offset(strokePx / 2f, strokePx / 2f),
@@ -1372,7 +1746,6 @@ private fun MinimizePopoutIcon(tint: Color, modifier: Modifier = Modifier) {
             cornerRadius = corner,
             style = Stroke(width = strokePx),
         )
-        // Minimized floating pop-up rectangle in bottom-right
         val miniW = size.width * 0.44f
         val miniH = size.height * 0.36f
         val pad = strokePx * 1.4f
@@ -1455,7 +1828,11 @@ private fun AudioSubPickerSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Text("Audio & Subtitles (Saved for this Anime)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Audio & Subtitles (Saved for this Anime)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
             if (!isLocalFile) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AudioTrack.entries.forEach { track ->
@@ -1526,23 +1903,13 @@ private fun SpeedPickerSheet(
 }
 
 private fun formatMs(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val hrs = totalSec / 3600L
-    val mins = (totalSec % 3600L) / 60L
-    val secs = totalSec % 60L
+    val totalSec = (ms / MS_PER_SECOND).coerceAtLeast(0L)
+    val hrs = totalSec / SECONDS_PER_HOUR
+    val mins = (totalSec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+    val secs = totalSec % SECONDS_PER_MINUTE
     return if (hrs > 0L) {
         String.format(Locale.getDefault(), "%d:%02d:%02d", hrs, mins, secs)
     } else {
         String.format(Locale.getDefault(), "%02d:%02d", mins, secs)
-    }
-}
-
-private fun detectSubtitleMimeType(urlOrPath: String): String {
-    val clean = urlOrPath.substringBefore('?').lowercase(Locale.ROOT)
-    return when {
-        clean.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
-        clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-        clean.endsWith(".ttml") || clean.endsWith(".xml") -> MimeTypes.APPLICATION_TTML
-        else -> MimeTypes.TEXT_VTT
     }
 }
