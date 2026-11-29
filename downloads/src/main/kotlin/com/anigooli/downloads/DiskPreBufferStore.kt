@@ -586,18 +586,31 @@ class DiskPreBufferStore(private val rootDir: File) {
         val meta = entry.meta
         if (!meta.isComplete || meta.streamUrl.isBlank()) return null
         val verified = if (meta.isHls) {
-            val audioOk = meta.audioSegmentUrls.isEmpty() ||
-                meta.completedAudioSegmentIndices.size >= meta.audioSegmentUrls.size
+            val audioOk = meta.audioSegmentUrls.indices.all {
+                it in meta.completedAudioSegmentIndices &&
+                    getSegmentFileByIndex(slotKey, it, isAudio = true) != null
+            }
             meta.segmentUrls.isNotEmpty() &&
-                meta.completedSegmentIndices.size >= meta.segmentUrls.size &&
+                meta.segmentUrls.indices.all {
+                    it in meta.completedSegmentIndices &&
+                        getSegmentFileByIndex(slotKey, it) != null
+                } &&
                 audioOk &&
-                getPlaylistBytes(slotKey, meta.streamUrl) != null &&
-                getSegmentFileByIndex(slotKey, 0)?.exists() == true
+                getPlaylistBytes(slotKey, meta.streamUrl) != null
         } else {
+            val expectedBlocks = if (meta.mp4BlockSize > 0) {
+                ((meta.mp4TotalBytes + meta.mp4BlockSize - 1L) / meta.mp4BlockSize).toInt()
+            } else {
+                0
+            }
             meta.mp4TotalBytes > 0L &&
                 meta.mp4BlockSize > 0 &&
-                meta.mp4CompletedBlocks.size >=
-                ((meta.mp4TotalBytes + meta.mp4BlockSize - 1L) / meta.mp4BlockSize).toInt()
+                expectedBlocks > 0 &&
+                meta.mp4CompletedBlocks.size >= expectedBlocks &&
+                (0 until expectedBlocks).all {
+                    it in meta.mp4CompletedBlocks &&
+                        getMp4BlockFile(slotKey, it) != null
+                }
         }
         return if (verified) meta else null
     }
@@ -608,10 +621,10 @@ class DiskPreBufferStore(private val rootDir: File) {
         val meta = entry.meta
         if (meta.streamUrl.isBlank()) return null
         val usable = if (meta.isHls) {
-            meta.completedSegmentIndices.isNotEmpty() &&
+            meta.completedSegmentIndices.any { getSegmentFileByIndex(slotKey, it) != null } &&
                 getPlaylistBytes(slotKey, meta.streamUrl) != null
         } else {
-            meta.mp4CompletedBlocks.isNotEmpty()
+            meta.mp4CompletedBlocks.any { getMp4BlockFile(slotKey, it) != null }
         }
         return if (usable) meta else null
     }

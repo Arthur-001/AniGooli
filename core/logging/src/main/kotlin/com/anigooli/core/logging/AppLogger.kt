@@ -256,14 +256,7 @@ class AppLogger internal constructor(
     }
 
     private fun mirrorToLogcat(level: LogLevel, tag: String, msg: String, throwable: Throwable?) {
-        runCatching {
-            when (level) {
-                LogLevel.INFO -> Log.i(tag, msg)
-                LogLevel.WARN -> if (throwable != null) Log.w(tag, msg, throwable) else Log.w(tag, msg)
-                LogLevel.ERROR -> if (throwable != null) Log.e(tag, msg, throwable) else Log.e(tag, msg)
-                LogLevel.FATAL -> if (throwable != null) Log.wtf(tag, msg, throwable) else Log.wtf(tag, msg)
-            }
-        }
+        emitLogcatSafe(level, tag, msg, throwable)
     }
 
     private fun stackTraceString(throwable: Throwable): String {
@@ -299,40 +292,32 @@ object AppLog {
     }
 
     fun i(tag: String, message: String) {
-        val active = logger
-        if (active != null) active.log(LogLevel.INFO, tag, message) else Log.i(tag, message)
+        logOrFallback(LogLevel.INFO, tag, message)
     }
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
-        val active = logger
-        if (active != null) {
-            active.log(LogLevel.WARN, tag, message, throwable)
-        } else if (throwable != null) {
-            Log.w(tag, message, throwable)
-        } else {
-            Log.w(tag, message)
-        }
+        logOrFallback(LogLevel.WARN, tag, message, throwable)
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
-        val active = logger
-        if (active != null) {
-            active.log(LogLevel.ERROR, tag, message, throwable)
-        } else if (throwable != null) {
-            Log.e(tag, message, throwable)
-        } else {
-            Log.e(tag, message)
-        }
+        logOrFallback(LogLevel.ERROR, tag, message, throwable)
     }
 
     fun f(tag: String, message: String, throwable: Throwable? = null) {
+        logOrFallback(LogLevel.FATAL, tag, message, throwable)
+    }
+
+    private fun logOrFallback(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+    ) {
         val active = logger
         if (active != null) {
-            active.log(LogLevel.FATAL, tag, message, throwable)
-        } else if (throwable != null) {
-            Log.wtf(tag, message, throwable)
+            active.log(level, tag, message, throwable)
         } else {
-            Log.wtf(tag, message)
+            emitLogcatSafe(level, tag, message, throwable)
         }
     }
 
@@ -344,4 +329,15 @@ object AppLog {
         CoroutineExceptionHandler { _, throwable ->
             e(tag, "Uncaught coroutine exception: ${throwable.message}", throwable)
         }
+}
+
+private fun emitLogcatSafe(level: LogLevel, tag: String, msg: String, throwable: Throwable?) {
+    runCatching {
+        when (level) {
+            LogLevel.INFO -> Log.i(tag, msg)
+            LogLevel.WARN -> if (throwable != null) Log.w(tag, msg, throwable) else Log.w(tag, msg)
+            LogLevel.ERROR -> if (throwable != null) Log.e(tag, msg, throwable) else Log.e(tag, msg)
+            LogLevel.FATAL -> if (throwable != null) Log.wtf(tag, msg, throwable) else Log.wtf(tag, msg)
+        }
+    }
 }
