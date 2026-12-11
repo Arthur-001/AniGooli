@@ -954,7 +954,7 @@ class PreBufferManager @Inject constructor(
         val allowCachedPlaylist = onBackupActivated == null ||
             (existing != null && PreBufferPolicy.isSameStream(existing.streamUrl, source.url))
         val playlistText = fetchString(source.url, source.referer, source.origin)
-            ?: if (allowCachedPlaylist) store.getPlaylistBytes(slotKey, source.url)?.toString(Charsets.UTF_8) else null
+            ?: (if (allowCachedPlaylist) store.getPlaylistBytes(slotKey, source.url)?.toString(Charsets.UTF_8) else null)
             ?: return null
 
         var parsed = HlsPlaylistParser.parseMediaPlaylist(playlistText, source.url)
@@ -963,11 +963,13 @@ class PreBufferManager @Inject constructor(
         if (parsed.isMasterPlaylist && parsed.segmentUrls.isNotEmpty()) {
             resolvedPlaylistUrl = parsed.segmentUrls.first()
             subPlaylistText = fetchString(resolvedPlaylistUrl, source.referer, source.origin)
-                ?: if (allowCachedPlaylist) {
-                    store.getPlaylistBytes(slotKey, resolvedPlaylistUrl)?.toString(Charsets.UTF_8)
-                } else {
-                    null
-                }
+                ?: (
+                    if (allowCachedPlaylist) {
+                        store.getPlaylistBytes(slotKey, resolvedPlaylistUrl)?.toString(Charsets.UTF_8)
+                    } else {
+                        null
+                    }
+                )
                 ?: return null
             parsed = HlsPlaylistParser.parseMediaPlaylist(subPlaylistText, resolvedPlaylistUrl)
         }
