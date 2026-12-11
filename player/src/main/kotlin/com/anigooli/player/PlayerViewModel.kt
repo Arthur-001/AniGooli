@@ -1500,18 +1500,20 @@ class PlayerViewModel @Inject constructor(
                 it.label.equals(preferredLang, ignoreCase = true) ||
                     it.language.equals(preferredLang, ignoreCase = true)
             }?.let { return it }
+            val preferredCanonical = SubtitleLanguageGrouper.canonicalLanguage(preferredLang, preferredLang)
+            if (preferredCanonical != SubtitleLanguageGrouper.OTHER) {
+                tracks.firstOrNull {
+                    SubtitleLanguageGrouper.canonicalLanguage(it) == preferredCanonical
+                }?.let { return it }
+            }
             tracks.firstOrNull {
                 it.label.contains(preferredLang, ignoreCase = true)
             }?.let { return it }
         }
         return tracks.firstOrNull {
-            it.isDefault && (
-                it.label.contains("eng", ignoreCase = true) ||
-                    it.language.startsWith("en", ignoreCase = true)
-                )
+            it.isDefault && SubtitleLanguageGrouper.canonicalLanguage(it) == SubtitleLanguageGrouper.ENGLISH
         } ?: tracks.firstOrNull {
-            it.label.contains("eng", ignoreCase = true) ||
-                it.language.startsWith("en", ignoreCase = true)
+            SubtitleLanguageGrouper.canonicalLanguage(it) == SubtitleLanguageGrouper.ENGLISH
         } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
     }
 

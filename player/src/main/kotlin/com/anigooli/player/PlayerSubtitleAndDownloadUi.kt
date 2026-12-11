@@ -1,5 +1,6 @@
 package com.anigooli.player
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -36,12 +40,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -595,61 +605,241 @@ fun SubtitleMenuSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                availableSubtitles.forEach { track ->
-                    val isSelected = selectedSubtitle?.url == track.url
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        tonalElevation = if (isSelected) 3.dp else 0.dp,
+                GroupedSubtitleSourcesList(
+                    availableSubtitles = availableSubtitles,
+                    selectedSubtitle = selectedSubtitle,
+                    onSelectTrack = onSelectTrack,
+                    onDownloadTrack = onDownloadTrack,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("LongMethod")
+private fun GroupedSubtitleSourcesList(
+    availableSubtitles: List<SubtitleTrack>,
+    selectedSubtitle: SubtitleTrack?,
+    onSelectTrack: (SubtitleTrack) -> Unit,
+    onDownloadTrack: (SubtitleTrack?) -> Unit,
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    val groups = remember(availableSubtitles, searchQuery) {
+        SubtitleLanguageGrouper.groupTracks(availableSubtitles, searchQuery)
+    }
+    val expandedOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    val activeGroupName = remember(availableSubtitles, selectedSubtitle) {
+        val selected = selectedSubtitle
+        when {
+            selected != null && selected.isLocal -> SubtitleLanguageGrouper.LOCAL
+            selected != null -> SubtitleLanguageGrouper.canonicalLanguage(selected)
+            else -> SubtitleLanguageGrouper.ENGLISH
+        }
+    }
+
+    OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        singleLine = true,
+        placeholder = {
+            Text(
+                text = "Search language or source...",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search subtitles",
+                modifier = Modifier.size(18.dp),
+            )
+        },
+        trailingIcon = {
+            if (searchQuery.isNotEmpty()) {
+                IconButton(onClick = { searchQuery = "" }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        },
+        textStyle = MaterialTheme.typography.bodyMedium,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    if (groups.isEmpty()) {
+        Text(
+            text = "No subtitles match \"${searchQuery.trim()}\".",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+        return
+    }
+
+    val isSearching = searchQuery.isNotBlank()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        groups.forEach { group ->
+            val hasSelectedTrack = selectedSubtitle != null &&
+                group.tracks.any { it.url == selectedSubtitle.url }
+            val defaultExpanded = isSearching ||
+                groups.size == 1 ||
+                hasSelectedTrack ||
+                group.languageName == activeGroupName
+            val isExpanded = if (isSearching) {
+                true
+            } else {
+                expandedOverrides[group.languageName] ?: defaultExpanded
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = if (hasSelectedTrack) 2.dp else 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTrack(track) },
+                            .clickable {
+                                expandedOverrides[group.languageName] = !isExpanded
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val metaText = listOfNotNull(
-                                    track.sourceName.takeIf { it.isNotBlank() },
-                                    track.language.takeIf {
-                                        it.isNotBlank() && !it.equals(track.label, ignoreCase = true)
-                                    },
-                                ).joinToString(" • ")
-                                if (metaText.isNotEmpty()) {
+                            Text(
+                                text = group.languageName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "(${group.tracks.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (hasSelectedTrack) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                ) {
                                     Text(
-                                        text = metaText,
+                                        text = "Active",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                TextButton(onClick = { onDownloadTrack(track) }) {
-                                    Text("Save")
                                 }
                             }
                         }
+                        Icon(
+                            imageVector = if (isExpanded) {
+                                Icons.Rounded.KeyboardArrowUp
+                            } else {
+                                Icons.Rounded.KeyboardArrowDown
+                            },
+                            contentDescription = if (isExpanded) "Collapse" else "Expand",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
+
+                    AnimatedVisibility(visible = isExpanded) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                        ) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                            group.tracks.forEach { track ->
+                                SubtitleTrackItemRow(
+                                    track = track,
+                                    isSelected = selectedSubtitle?.url == track.url,
+                                    onSelect = { onSelectTrack(track) },
+                                    onDownload = { onDownloadTrack(track) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleTrackItemRow(
+    track: SubtitleTrack,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        tonalElevation = if (isSelected) 4.dp else 0.dp,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        } else {
+            Color.Transparent
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onSelect),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sourceMeta = track.sourceName.takeIf { it.isNotBlank() }
+                if (sourceMeta != null) {
+                    Text(
+                        text = sourceMeta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                TextButton(onClick = onDownload) {
+                    Text("Save")
                 }
             }
         }
