@@ -159,6 +159,7 @@ class DiskPreBufferStore(private val rootDir: File) {
             }
             val cleanedComplete = computeVerifiedComplete(parsed, verifiedSegs, verifiedAudio, verifiedBlocks, dir)
             val cleaned = parsed.copy(
+                audioTrack = resolveAudioTrack(dir.name, parsed),
                 completedSegmentIndices = verifiedSegs,
                 completedAudioSegmentIndices = verifiedAudio,
                 mp4CompletedBlocks = verifiedBlocks,
@@ -660,16 +661,25 @@ class DiskPreBufferStore(private val rootDir: File) {
         episode: String,
         preferredAudio: String? = null,
         preferredQuality: String? = null,
+        requireAudioMatch: Boolean = preferredAudio != null,
     ): Pair<String, PreBufferSlotMeta>? {
         val safeEp = episode.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
         val prefix = "${anilistId}_${safeEp}_"
         val candidates = slots.entries
             .filter { (key, entry) ->
-                (entry.meta.anilistId == anilistId && entry.meta.episode == episode) || key.startsWith(prefix)
+                val matchesEpisode = (entry.meta.anilistId == anilistId && entry.meta.episode == episode) ||
+                    key.startsWith(prefix)
+                if (!matchesEpisode) return@filter false
+                if (preferredAudio != null && requireAudioMatch) {
+                    resolveAudioTrack(key, entry.meta).equals(preferredAudio, ignoreCase = true)
+                } else {
+                    true
+                }
             }
             .sortedWith(
                 compareByDescending<Map.Entry<String, DiskSlotEntry>> {
-                    preferredAudio != null && it.value.meta.audioTrack.equals(preferredAudio, ignoreCase = true)
+                    preferredAudio != null &&
+                        resolveAudioTrack(it.key, it.value.meta).equals(preferredAudio, ignoreCase = true)
                 }.thenByDescending {
                     preferredQuality != null && it.value.meta.qualityLabel.equals(preferredQuality, ignoreCase = true)
                 }.thenByDescending {
@@ -683,6 +693,15 @@ class DiskPreBufferStore(private val rootDir: File) {
             return key to meta
         }
         return null
+    }
+
+    private fun resolveAudioTrack(slotKey: String, meta: PreBufferSlotMeta): String {
+        if (meta.audioTrack.isNotBlank()) return meta.audioTrack
+        return when {
+            slotKey.endsWith("ENGLISH_DUB", ignoreCase = true) -> "ENGLISH_DUB"
+            slotKey.endsWith("JAPANESE", ignoreCase = true) -> "JAPANESE"
+            else -> ""
+        }
     }
 
     /** Returns all reusable cached slot metadata entries belonging to [anilistId]. */

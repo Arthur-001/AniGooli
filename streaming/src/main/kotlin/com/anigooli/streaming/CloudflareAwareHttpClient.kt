@@ -8,6 +8,7 @@ import android.webkit.WebViewClient
 import com.anigooli.core.logging.AppLog
 import com.anigooli.core.logging.LogChannel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -105,6 +106,8 @@ class CloudflareAwareHttpClient @Inject constructor(
         val endpoint = "${built.url.host}${built.url.encodedPath}"
         val (code, body) = try {
             executeCancellable(built)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
             val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
             AppLog.e(LogChannel.API, CF_TAG, "GET $endpoint failed (${ms}ms): ${e.message}", e)

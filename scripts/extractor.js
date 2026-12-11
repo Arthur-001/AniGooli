@@ -209,7 +209,7 @@
         };
     }
 
-    function pickEnglishSubtitle(provBlock, hoisted) {
+    function extractSubtitleObjects(provBlock, hoisted) {
         var subArrIdx = provBlock.search(/"?subtitles"?\s*:\s*\[/);
         var candidateSubText = "";
         if (subArrIdx >= 0) {
@@ -225,15 +225,53 @@
                 }
             }
         }
-        if (!candidateSubText) return null;
-        var subObjects = splitTopLevelObjects(candidateSubText.slice(1, -1));
+        if (!candidateSubText) return [];
+        return splitTopLevelObjects(candidateSubText.slice(1, -1));
+    }
+
+    function isThumbnailSubtitle(label, kind, url) {
+        if (/thumbnails/i.test(kind)) return true;
+        if (/thumb|sprite/i.test(label)) return true;
+        if (/thumb|sprite/i.test(url)) return true;
+        return false;
+    }
+
+    function collectAllSubtitles(provBlock, hoisted, sourceName, referer, origin) {
+        var subObjects = extractSubtitleObjects(provBlock, hoisted);
+        var tracks = [];
+        var seen = {};
+        for (var i = 0; i < subObjects.length; i++) {
+            var obj = subObjects[i];
+            var lang = matchStringProp(obj, "language") || matchStringProp(obj, "lang");
+            var label = matchStringProp(obj, "label");
+            var kind = matchStringProp(obj, "kind");
+            var file = matchStringProp(obj, "file") || matchStringProp(obj, "url");
+            if (!file || seen[file] || isThumbnailSubtitle(label, kind, file)) continue;
+            seen[file] = true;
+            var isDefault = /(?:^|[,{\s])"?default"?\s*:\s*true(?:[,}\s]|$)/.test(obj);
+            tracks.push({
+                url: file,
+                label: label || lang || "Subtitle",
+                language: lang || label,
+                sourceName: sourceName || "Miruro",
+                isDefault: isDefault,
+                referer: referer || "",
+                origin: origin || ""
+            });
+        }
+        return tracks;
+    }
+
+    function pickEnglishSubtitle(provBlock, hoisted) {
+        var subObjects = extractSubtitleObjects(provBlock, hoisted);
         var fallbackEn = null;
         for (var i = 0; i < subObjects.length; i++) {
             var obj = subObjects[i];
             var lang = matchStringProp(obj, "language") || matchStringProp(obj, "lang");
             var label = matchStringProp(obj, "label");
+            var kind = matchStringProp(obj, "kind");
             var file = matchStringProp(obj, "file") || matchStringProp(obj, "url");
-            if (!file) continue;
+            if (!file || isThumbnailSubtitle(label, kind, file)) continue;
             var isEn = /^en(?:[-_][a-zA-Z]+|g)?$/i.test(lang) ||
                 /english/i.test(lang) ||
                 /english/i.test(label);
@@ -287,6 +325,7 @@
 
             for (var p = 0; p < provObjects.length; p++) {
                 var prov = provObjects[p];
+                var sourceLabel = (wantedKind === "dub") ? "Miruro \u2022 Dub" : "Miruro \u2022 Sub";
                 var subUrl = pickEnglishSubtitle(prov, hoisted);
                 var srvIdx = prov.search(/"?servers"?\s*:\s*\[/);
                 var srvSlice = srvIdx >= 0
@@ -296,6 +335,9 @@
                 if (srvObjects.length === 0) {
                     srvObjects = [prov];
                 }
+                var firstRef = matchStringProp(srvObjects[0], "Referer") || matchStringProp(srvObjects[0], "referer");
+                var firstOrg = matchStringProp(srvObjects[0], "Origin") || matchStringProp(srvObjects[0], "origin") || deriveOrigin(firstRef);
+                var allSubs = collectAllSubtitles(prov, hoisted, sourceLabel, firstRef, firstOrg);
 
                 for (var s = 0; s < srvObjects.length; s++) {
                     var srv = srvObjects[s];
@@ -320,7 +362,8 @@
                             quality: quality,
                             referer: referer,
                             origin: origin,
-                            subtitleUrl: subUrl
+                            subtitleUrl: subUrl,
+                            subtitles: allSubs
                         });
                     }
                 }

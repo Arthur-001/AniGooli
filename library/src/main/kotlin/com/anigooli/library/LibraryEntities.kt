@@ -188,6 +188,10 @@ data class AnimePlaybackPrefsEntity(
     val lastPositionMs: Long = 0L,
     /** Remembered censorship version preference ("UNCENSORED" or "CENSORED"), or null for global default. */
     val censorshipVersion: String? = null,
+    /** Remembered preferred subtitle language/label for this anime, or null for automatic selection. */
+    val preferredSubtitleLang: String? = null,
+    /** Per-anime subtitle timing offset in milliseconds (negative = earlier, positive = delayed). */
+    val subtitleDelayMs: Long = 0L,
     /** Last update timestamp in epoch millis. */
     val updatedAt: Long,
 )

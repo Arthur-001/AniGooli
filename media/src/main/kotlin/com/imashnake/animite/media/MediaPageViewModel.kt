@@ -502,11 +502,13 @@ class MediaPageViewModel @Inject constructor(
     /** Streams [episode], respecting preferred player (`IN_APP` vs `MPV`) or forcing MPV when [forceMpv] is true. */
     fun watchEpisode(episode: String, forceMpv: Boolean = false) {
         val currentMedia = media.value.data ?: return
+        val requestedAudio = audioTrack.value
         val existingDownload = downloadsByEpisode.value[episode]
         val localPath = existingDownload?.videoFilePath
         val localFile = localPath?.let(::File)
         if (localFile != null &&
             existingDownload.status == "COMPLETED" &&
+            existingDownload.audioTrack.equals(requestedAudio.name, ignoreCase = true) &&
             localFile.exists() &&
             localFile.length() > 0L
         ) {
@@ -570,7 +572,7 @@ class MediaPageViewModel @Inject constructor(
                     anilistId = currentMedia.id,
                     episode = episode,
                     preferredQuality = quality,
-                    preferredAudioName = audioTrack.value.name,
+                    preferredAudioName = requestedAudio.name,
                 )
                 if (cachedLaunch != null && (cachedLaunch.isComplete || cachedLaunch.coversPosition(resumePosMs))) {
                     AppLog.i(
@@ -596,7 +598,7 @@ class MediaPageViewModel @Inject constructor(
                         allEpisodes = allEps.ifEmpty { listOf(episode) },
                         bundle = EpisodeStreamBundle(
                             episode = episode,
-                            requestedAudioTrack = audioTrack.value,
+                            requestedAudioTrack = requestedAudio,
                             actualAudioTrack = AudioTrack.safeValueOf(cachedLaunch.meta.audioTrack),
                             isDubFallback = false,
                             sources = listOf(cachedLaunch.source),
@@ -609,7 +611,11 @@ class MediaPageViewModel @Inject constructor(
             }
 
             if (providerId.isNullOrBlank()) {
-                val fallbackCached = preBufferManager.findCachedSourceForEpisode(currentMedia.id, episode)
+                val fallbackCached = preBufferManager.findCachedSourceForEpisode(
+                    anilistId = currentMedia.id,
+                    episode = episode,
+                    preferredAudioName = requestedAudio.name,
+                )
                 if (fallbackCached != null && !useMpv) {
                     _streamingState.update { it.copy(busyEpisode = null, statusMessage = "Playing pre-buffered cache offline") }
                     playerNavigator.openOnlineStream(
@@ -621,8 +627,8 @@ class MediaPageViewModel @Inject constructor(
                         allEpisodes = allEps.ifEmpty { listOf(episode) },
                         bundle = EpisodeStreamBundle(
                             episode = episode,
-                            requestedAudioTrack = audioTrack.value,
-                            actualAudioTrack = audioTrack.value,
+                            requestedAudioTrack = requestedAudio,
+                            actualAudioTrack = requestedAudio,
                             isDubFallback = false,
                             sources = listOf(fallbackCached),
                             selectedSource = fallbackCached,
@@ -640,7 +646,7 @@ class MediaPageViewModel @Inject constructor(
             val res = streamingRepository.fetchEpisodeStreams(
                 providerId = providerId,
                 episode = episode,
-                requestedAudioTrack = audioTrack.value,
+                requestedAudioTrack = requestedAudio,
                 preferredQuality = quality,
             )
             res.onSuccess { bundle ->
@@ -694,7 +700,11 @@ class MediaPageViewModel @Inject constructor(
                 )
             }.onFailure { err ->
                 AppLog.w("MediaPageViewModel", "Online stream resolution failed ep=$episode: ${err.message}", err)
-                val cachedSource = preBufferManager.findCachedSourceForEpisode(currentMedia.id, episode)
+                val cachedSource = preBufferManager.findCachedSourceForEpisode(
+                    anilistId = currentMedia.id,
+                    episode = episode,
+                    preferredAudioName = requestedAudio.name,
+                )
                 if (cachedSource != null && !forceMpv) {
                     _streamingState.update { it.copy(busyEpisode = null, statusMessage = "Playing pre-buffered cache offline") }
                     playerNavigator.openOnlineStream(
@@ -706,8 +716,8 @@ class MediaPageViewModel @Inject constructor(
                         allEpisodes = allEps,
                         bundle = EpisodeStreamBundle(
                             episode = episode,
-                            requestedAudioTrack = audioTrack.value,
-                            actualAudioTrack = audioTrack.value,
+                            requestedAudioTrack = requestedAudio,
+                            actualAudioTrack = requestedAudio,
                             isDubFallback = false,
                             sources = listOf(cachedSource),
                             selectedSource = cachedSource,

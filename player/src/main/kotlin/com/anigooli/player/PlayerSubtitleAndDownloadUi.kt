@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -47,26 +49,46 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anigooli.streaming.SubtitleTrack
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val PERCENT_SCALE = 100
-private const val LINE_HEIGHT_MULTIPLIER = 1.28f
 private const val MIN_FONT_SIZE_SP = 12f
 private const val MAX_FONT_SIZE_SP = 36f
 private const val MIN_WIDTH_FRACTION = 0.4f
 private const val MAX_WIDTH_FRACTION = 1.0f
+private const val MIN_LINE_SPACING = 1.0f
+private const val MAX_LINE_SPACING = 1.6f
 private const val SHADOW_BLUR_RADIUS = 5f
 private const val SHADOW_OFFSET_Y = 2f
-private const val PANEL_WIDTH_DP = 320
+private const val OUTLINE_STROKE_WIDTH_PX = 4.5f
+private const val PANEL_WIDTH_DP = 340
 private const val CONTROLS_BOTTOM_CLEARANCE_DP = 88
 private const val DEFAULT_EDGE_PADDING_DP = 20
+private const val DELAY_STEP_COARSE_MS = 500L
+private const val DELAY_STEP_FINE_MS = 100L
+private const val DELAY_SLIDER_RANGE_MS = 15_000f
+private const val MS_PER_SECOND_FLOAT = 1000f
+
+private val SUBTITLE_TEXT_COLOR_SWATCHES = listOf(
+    0xFFFFFFFFL, // White
+    0xFFFFEB3BL, // Yellow
+    0xFF4DD0E1L, // Cyan
+    0xFFA5D6A7L, // Soft Green
+    0xFFF48FB1L, // Soft Pink
+    0xFFFFCC80L, // Warm Gold
+)
 
 private val SUBTITLE_BG_COLOR_SWATCHES = listOf(
     0xFF000000L, // Black
@@ -108,20 +130,27 @@ fun SubtitleOverlay(
         SubtitleFontOption.MONOSPACE -> FontFamily.Monospace
         SubtitleFontOption.CURSIVE -> FontFamily.Cursive
     }
+    val fontWeight = when (SubtitleWeightOption.fromId(style.fontWeightId)) {
+        SubtitleWeightOption.NORMAL -> FontWeight.Normal
+        SubtitleWeightOption.MEDIUM -> FontWeight.Medium
+        SubtitleWeightOption.BOLD -> FontWeight.Bold
+    }
+    val edgeStyle = SubtitleEdgeStyle.fromId(style.edgeStyleId)
+    val textColor = Color(style.textColorArgb)
     val bgColor = if (style.backgroundEnabled) {
         Color(style.backgroundColorArgb).copy(alpha = style.backgroundOpacity.coerceIn(0f, 1f))
     } else {
         Color.Transparent
     }
-    val needsShadow = !style.backgroundEnabled || style.backgroundOpacity < 0.35f
+    val lineHeightSp = (style.fontSizeSp * style.lineSpacingMultiplier.coerceIn(MIN_LINE_SPACING, MAX_LINE_SPACING)).sp
     val textStyle = TextStyle(
-        color = Color.White,
+        color = textColor,
         fontSize = style.fontSizeSp.sp,
-        lineHeight = (style.fontSizeSp * LINE_HEIGHT_MULTIPLIER).sp,
+        lineHeight = lineHeightSp,
         fontFamily = fontFamily,
-        fontWeight = FontWeight.Medium,
+        fontWeight = fontWeight,
         textAlign = TextAlign.Center,
-        shadow = if (needsShadow) {
+        shadow = if (edgeStyle == SubtitleEdgeStyle.SHADOW) {
             Shadow(
                 color = Color.Black,
                 offset = Offset(1f, SHADOW_OFFSET_Y),
@@ -130,6 +159,11 @@ fun SubtitleOverlay(
         } else {
             null
         },
+    )
+    val outlineStyle = textStyle.copy(
+        color = Color.Black,
+        shadow = null,
+        drawStyle = Stroke(width = OUTLINE_STROKE_WIDTH_PX, join = StrokeJoin.Round),
     )
 
     val bottomPadding = if (showControls && !isPreviewMode) {
@@ -149,6 +183,7 @@ fun SubtitleOverlay(
             ),
     ) {
         val maxBoxWidth = maxWidth * style.widthFraction.coerceIn(MIN_WIDTH_FRACTION, MAX_WIDTH_FRACTION)
+        val joined = displayLines.joinToString("\n")
         Box(
             modifier = Modifier
                 .align(BiasAlignment(horizontalBias = 0f, verticalBias = verticalBias))
@@ -158,11 +193,12 @@ fun SubtitleOverlay(
                 shape = RoundedCornerShape(8.dp),
                 color = bgColor,
             ) {
-                Text(
-                    text = displayLines.joinToString("\n"),
-                    style = textStyle,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
+                Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    if (edgeStyle == SubtitleEdgeStyle.OUTLINE) {
+                        Text(text = joined, style = outlineStyle)
+                    }
+                    Text(text = joined, style = textStyle)
+                }
             }
         }
     }
@@ -174,12 +210,20 @@ fun SubtitleOverlay(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+@Suppress("LongMethod", "LongParameterList")
 fun SubtitleStylePanel(
     style: SubtitleStyleConfig,
+    subtitleDelayMs: Long,
+    onAdjustDelay: (Long) -> Unit,
+    onResetDelay: () -> Unit,
     onFontFamilyChange: (String) -> Unit,
+    onFontWeightChange: (String) -> Unit,
     onFontSizeChange: (Float) -> Unit,
+    onLineSpacingChange: (Float) -> Unit,
     onVerticalPositionChange: (Float) -> Unit,
     onWidthFractionChange: (Float) -> Unit,
+    onTextColorChange: (Long) -> Unit,
+    onEdgeStyleChange: (String) -> Unit,
     onBackgroundEnabledChange: (Boolean) -> Unit,
     onBackgroundColorChange: (Long) -> Unit,
     onBackgroundOpacityChange: (Float) -> Unit,
@@ -189,7 +233,7 @@ fun SubtitleStylePanel(
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         Surface(
-            color = Color.Black.copy(alpha = 0.84f),
+            color = Color.Black.copy(alpha = 0.86f),
             shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -209,7 +253,7 @@ fun SubtitleStylePanel(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Subtitle Style",
+                        text = "Subtitle Style & Sync",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -223,6 +267,16 @@ fun SubtitleStylePanel(
                         }
                     }
                 }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+
+                // Live timing sync
+                SubtitleDelayStepperRow(
+                    subtitleDelayMs = subtitleDelayMs,
+                    onAdjustDelay = onAdjustDelay,
+                    onResetDelay = onResetDelay,
+                    isDarkSurface = true,
+                )
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
 
@@ -241,6 +295,18 @@ fun SubtitleStylePanel(
                     }
                 }
 
+                // Font weight
+                Text("Font Weight", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleWeightOption.entries.forEach { option ->
+                        FilterChip(
+                            selected = style.fontWeightId == option.id,
+                            onClick = { onFontWeightChange(option.id) },
+                            label = { Text(option.label) },
+                        )
+                    }
+                }
+
                 // Font size
                 SliderSettingRow(
                     label = "Font Size",
@@ -249,6 +315,35 @@ fun SubtitleStylePanel(
                     valueRange = MIN_FONT_SIZE_SP..MAX_FONT_SIZE_SP,
                     onValueChange = onFontSizeChange,
                 )
+
+                // Line spacing
+                SliderSettingRow(
+                    label = "Line Spacing",
+                    valueText = String.format(Locale.US, "%.2fx", style.lineSpacingMultiplier),
+                    value = style.lineSpacingMultiplier,
+                    valueRange = MIN_LINE_SPACING..MAX_LINE_SPACING,
+                    onValueChange = onLineSpacingChange,
+                )
+
+                // Text color
+                Text("Text Color", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                ColorSwatchRow(
+                    swatches = SUBTITLE_TEXT_COLOR_SWATCHES,
+                    selectedArgb = style.textColorArgb,
+                    onSelect = onTextColorChange,
+                )
+
+                // Edge style
+                Text("Edge Style", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleEdgeStyle.entries.forEach { option ->
+                        FilterChip(
+                            selected = style.edgeStyleId == option.id,
+                            onClick = { onEdgeStyleChange(option.id) },
+                            label = { Text(option.label) },
+                        )
+                    }
+                }
 
                 // Location (Vertical Position)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -313,47 +408,312 @@ fun SubtitleStylePanel(
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ColorSwatchRow(
+                        swatches = SUBTITLE_BG_COLOR_SWATCHES,
+                        selectedArgb = style.backgroundColorArgb,
+                        onSelect = onBackgroundColorChange,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorSwatchRow(
+    swatches: List<Long>,
+    selectedArgb: Long,
+    onSelect: (Long) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+    ) {
+        swatches.forEach { argb ->
+            val swatchColor = Color(argb)
+            val isSelected = selectedArgb == argb
+            val checkTint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(
+                        width = if (isSelected) 2.5.dp else 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.White.copy(alpha = 0.4f)
+                        },
+                        shape = CircleShape,
+                    )
+                    .clickable { onSelect(argb) },
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = checkTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+@Suppress("LongMethod", "LongParameterList")
+/**
+ * Dedicated in-player Subtitle menu offering per-anime ON/OFF toggle, multi-source track selection,
+ * local subtitle import, standalone subtitle download, timing offset sync, and live style customization.
+ */
+fun SubtitleMenuSheet(
+    subtitlesEnabled: Boolean,
+    availableSubtitles: List<SubtitleTrack>,
+    selectedSubtitle: SubtitleTrack?,
+    isFetchingSubtitles: Boolean,
+    subtitleDelayMs: Long,
+    isLocalFile: Boolean,
+    onToggleSubtitles: (Boolean) -> Unit,
+    onSelectTrack: (SubtitleTrack) -> Unit,
+    onDownloadTrack: (SubtitleTrack?) -> Unit,
+    onImportSubtitle: () -> Unit,
+    onFetchAllSources: () -> Unit,
+    onAdjustDelay: (Long) -> Unit,
+    onSetDelayMs: (Long) -> Unit,
+    onResetDelay: () -> Unit,
+    onOpenSubtitleStyle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    Text(
+                        text = "Subtitles",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Saved for this anime",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Subtitle", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = subtitlesEnabled, onCheckedChange = onToggleSubtitles)
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(onClick = onImportSubtitle) {
+                    Text("Import Subtitle")
+                }
+                OutlinedButton(
+                    enabled = selectedSubtitle != null || availableSubtitles.isNotEmpty(),
+                    onClick = { onDownloadTrack(selectedSubtitle) },
+                ) {
+                    Text("Download Subtitle")
+                }
+                OutlinedButton(onClick = onOpenSubtitleStyle) {
+                    Text("Customize Subtitle Style")
+                }
+            }
+
+            HorizontalDivider()
+
+            SubtitleDelayStepperRow(
+                subtitleDelayMs = subtitleDelayMs,
+                onAdjustDelay = onAdjustDelay,
+                onResetDelay = onResetDelay,
+                isDarkSurface = false,
+            )
+            Slider(
+                value = subtitleDelayMs.toFloat().coerceIn(-DELAY_SLIDER_RANGE_MS, DELAY_SLIDER_RANGE_MS),
+                onValueChange = { onSetDelayMs(it.roundToInt().toLong()) },
+                valueRange = -DELAY_SLIDER_RANGE_MS..DELAY_SLIDER_RANGE_MS,
+            )
+
+            HorizontalDivider()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Subtitle Sources (${availableSubtitles.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (!isLocalFile) {
+                    TextButton(
+                        enabled = !isFetchingSubtitles,
+                        onClick = onFetchAllSources,
+                    ) {
+                        if (isFetchingSubtitles) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (isFetchingSubtitles) "Fetching..." else "Fetch All Sources")
+                    }
+                }
+            }
+
+            if (availableSubtitles.isEmpty()) {
+                Text(
+                    text = if (isFetchingSubtitles) {
+                        "Searching all subtitle sources..."
+                    } else {
+                        "No subtitles found yet. Tap Fetch All Sources or Import Subtitle."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                availableSubtitles.forEach { track ->
+                    val isSelected = selectedSubtitle?.url == track.url
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        tonalElevation = if (isSelected) 3.dp else 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectTrack(track) },
                     ) {
-                        SUBTITLE_BG_COLOR_SWATCHES.forEach { argb ->
-                            val swatchColor = Color(argb)
-                            val isSelected = style.backgroundColorArgb == argb
-                            val checkTint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            Color.White.copy(alpha = 0.4f)
-                                        },
-                                        shape = CircleShape,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val metaText = listOfNotNull(
+                                    track.sourceName.takeIf { it.isNotBlank() },
+                                    track.language.takeIf {
+                                        it.isNotBlank() && !it.equals(track.label, ignoreCase = true)
+                                    },
+                                ).joinToString(" • ")
+                                if (metaText.isNotEmpty()) {
+                                    Text(
+                                        text = metaText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    .clickable { onBackgroundColorChange(argb) },
-                            ) {
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (isSelected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Selected",
-                                        tint = checkTint,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp),
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                TextButton(onClick = { onDownloadTrack(track) }) {
+                                    Text("Save")
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleDelayStepperRow(
+    subtitleDelayMs: Long,
+    onAdjustDelay: (Long) -> Unit,
+    onResetDelay: () -> Unit,
+    isDarkSurface: Boolean,
+) {
+    val labelColor = if (isDarkSurface) Color.White else MaterialTheme.colorScheme.onSurface
+    val subLabelColor = if (isDarkSurface) {
+        Color.White.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val sec = subtitleDelayMs / MS_PER_SECOND_FLOAT
+    val offsetLabel = when {
+        subtitleDelayMs == 0L -> "0.0s (Synced)"
+        subtitleDelayMs < 0L -> String.format(Locale.US, "%.1fs (Earlier)", sec)
+        else -> String.format(Locale.US, "+%.1fs (Delayed)", sec)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Subtitle Sync", style = MaterialTheme.typography.labelLarge, color = labelColor)
+            Text(offsetLabel, style = MaterialTheme.typography.labelMedium, color = subLabelColor)
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = { onAdjustDelay(-DELAY_STEP_COARSE_MS) },
+                label = { Text("-0.5s") },
+            )
+            FilterChip(
+                selected = false,
+                onClick = { onAdjustDelay(-DELAY_STEP_FINE_MS) },
+                label = { Text("-0.1s") },
+            )
+            FilterChip(
+                selected = subtitleDelayMs == 0L,
+                onClick = onResetDelay,
+                label = { Text("Reset") },
+            )
+            FilterChip(
+                selected = false,
+                onClick = { onAdjustDelay(DELAY_STEP_FINE_MS) },
+                label = { Text("+0.1s") },
+            )
+            FilterChip(
+                selected = false,
+                onClick = { onAdjustDelay(DELAY_STEP_COARSE_MS) },
+                label = { Text("+0.5s") },
+            )
         }
     }
 }

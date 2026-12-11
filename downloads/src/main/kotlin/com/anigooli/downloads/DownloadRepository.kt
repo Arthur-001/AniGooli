@@ -190,12 +190,21 @@ class DownloadRepository @Inject constructor(
         episodeNumber: String,
         extension: String,
         content: String,
+        languageLabel: String? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val safeTitle = animeTitle.replace(Regex("""[^a-zA-Z0-9._ -]"""), "_").trim().ifBlank { "Anime" }
             val safeEp = episodeNumber.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").ifBlank { "1" }
+            val safeLang = languageLabel
+                ?.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+                ?.trim('_')
+                ?.takeIf { it.isNotBlank() }
             val cleanExt = extension.trimStart('.').ifBlank { "vtt" }.lowercase()
-            val fileName = "${safeTitle}_Ep${safeEp}.$cleanExt"
+            val fileName = if (safeLang != null) {
+                "${safeTitle}_Ep${safeEp}_${safeLang}.$cleanExt"
+            } else {
+                "${safeTitle}_Ep${safeEp}.$cleanExt"
+            }
             val mimeType = when (cleanExt) {
                 "vtt" -> "text/vtt"
                 "srt" -> "application/x-subrip"
@@ -225,13 +234,20 @@ class DownloadRepository @Inject constructor(
                 }
                 "Downloads/AniGooli/$fileName"
             } else {
-                val dir = File(
-                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                @Suppress("DEPRECATION")
+                val publicDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     "AniGooli",
                 )
-                dir.mkdirs()
-                val outFile = File(dir, fileName)
+                val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+                    publicDir
+                } else {
+                    File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "AniGooli")
+                        .apply { mkdirs() }
+                }
+                val outFile = File(targetDir, fileName)
                 outFile.writeText(content, Charsets.UTF_8)
+                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
                 outFile.absolutePath
             }
         }

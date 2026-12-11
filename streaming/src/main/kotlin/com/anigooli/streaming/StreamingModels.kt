@@ -135,6 +135,27 @@ data class ProviderAnimeDetails(
     val year: Int? = null,
 )
 
+/** A single selectable subtitle track from any streaming source or local import. */
+@Serializable
+data class SubtitleTrack(
+    /** Direct remote URL or local file/content identifier for this subtitle track. */
+    val url: String,
+    /** Human-readable display label (e.g. "English", "Japanese", "Arabic"). */
+    val label: String,
+    /** Optional language code or tag (e.g. "en", "ja", "es"). */
+    val language: String = "",
+    /** Source provenance label (e.g. "Miruro • Sub", "Miruro • Dub", "HiAnime • Sub", "Imported"). */
+    val sourceName: String = "",
+    /** True if upstream marked this track as default. */
+    val isDefault: Boolean = false,
+    /** Optional HTTP Referer required to fetch this subtitle. */
+    val referer: String = "",
+    /** Optional HTTP Origin required to fetch this subtitle. */
+    val origin: String = "",
+    /** True when this track comes from a local file rather than a remote URL. */
+    val isLocal: Boolean = false,
+)
+
 /** A concrete playable/downloadable video source for a single resolution. */
 @Serializable
 data class StreamSource(
@@ -156,6 +177,8 @@ data class StreamSource(
     val audioUrl: String? = null,
     /** Optional English VTT subtitle URL. */
     val subtitleUrl: String? = null,
+    /** All available subtitle tracks extracted for this source across languages. */
+    val subtitles: List<SubtitleTrack> = emptyList(),
 )
 
 /** Resolved stream options and auto-selected source for one episode. */
@@ -172,6 +195,8 @@ data class EpisodeStreamBundle(
     val sources: List<StreamSource>,
     /** Best matching source selected for the user's preferred quality. */
     val selectedSource: StreamSource,
+    /** Aggregated deduplicated subtitle tracks across all resolved sources. */
+    val subtitles: List<SubtitleTrack> = emptyList(),
 )
 
 /** Available episode lists per audio track resolved from a provider watch page. */

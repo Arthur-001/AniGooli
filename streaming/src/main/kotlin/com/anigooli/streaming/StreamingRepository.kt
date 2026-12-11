@@ -282,6 +282,7 @@ class StreamingRepository @Inject constructor(
                 return (anilistMatches + titleMatches).distinctBy { it.providerId }
             }
 
+            val allowHentai = preferencesRepository.allowHentai.firstOrNull() == true
             var candidatePool = buildCandidatePool()
             val preferHentaiStreamOnly =
                 explicitProviderId != null && HentaiStreamParser.isHentaiStreamProviderId(explicitProviderId)
@@ -300,7 +301,7 @@ class StreamingRepository @Inject constructor(
                 }
                 candidatePool = buildCandidatePool()
             }
-            if (preferHentaiStreamOnly || candidatePool.isEmpty()) {
+            if (preferHentaiStreamOnly || (allowHentai && candidatePool.isEmpty())) {
                 for (q in buildHentaiStreamQueries(cleanedTitles)) {
                     val hsResults = runCatching { searchHentaiStream(q) }.getOrDefault(emptyList())
                     hsResults.forEach { item ->
@@ -310,7 +311,7 @@ class StreamingRepository @Inject constructor(
                     if (candidatePool.isNotEmpty()) break
                 }
             }
-            if (preferHentaimamaOnly || candidatePool.isEmpty()) {
+            if (preferHentaimamaOnly || (allowHentai && candidatePool.isEmpty())) {
                 for (q in buildHentaiStreamQueries(cleanedTitles)) {
                     val hmResults = runCatching { searchHentaimama(q) }.getOrDefault(emptyList())
                     hmResults.forEach { item ->
@@ -320,7 +321,7 @@ class StreamingRepository @Inject constructor(
                     if (candidatePool.isNotEmpty()) break
                 }
             }
-            if (preferHanime1Only || candidatePool.isEmpty()) {
+            if (preferHanime1Only || (allowHentai && candidatePool.isEmpty())) {
                 for (q in buildHentaiStreamQueries(cleanedTitles)) {
                     val h1Results = runCatching { searchHanime1(q) }.getOrDefault(emptyList())
                     h1Results.forEach { item ->
@@ -508,7 +509,8 @@ class StreamingRepository @Inject constructor(
                 sources = resolveSourcesForMode(providerId, episode, AudioTrack.JAPANESE)
             }
 
-            if (sources.isEmpty() && !HentaiStreamParser.isHentaiStreamProviderId(providerId)) {
+            val allowHentai = preferencesRepository.allowHentai.firstOrNull() == true
+            if (allowHentai && sources.isEmpty() && !HentaiStreamParser.isHentaiStreamProviderId(providerId)) {
                 val fallbackTitles = providerTitlesCache[providerId].orEmpty()
                 sources = resolveHentaiStreamFallbackByTitles(fallbackTitles)
                 if (sources.isEmpty() && !HentaimamaParser.isHentaimamaProviderId(providerId)) {
@@ -527,6 +529,7 @@ class StreamingRepository @Inject constructor(
             val sorted = QualitySelector.sortSources(sources, preferSubtitles = preferSubs)
             val selected = QualitySelector.selectSource(sorted, targetQuality, preferSubs)
                 ?: sorted.first()
+            val aggregatedSubtitles = collectSubtitlesFromSources(sorted)
 
             EpisodeStreamBundle(
                 episode = episode,
@@ -535,6 +538,7 @@ class StreamingRepository @Inject constructor(
                 isDubFallback = isDubFallback,
                 sources = sorted,
                 selectedSource = selected,
+                subtitles = aggregatedSubtitles,
             )
         }
     }
@@ -544,9 +548,18 @@ class StreamingRepository @Inject constructor(
         episode: String,
         audioTrack: AudioTrack,
     ): List<StreamSource> {
+        var extraSubtitles: List<SubtitleTrack> = emptyList()
         val parsed = when {
-            HianimeParser.isHianimeProviderId(providerId) ->
-                resolveHianimeMediaCandidates(providerId, episode, audioTrack.toMode())
+            HianimeParser.isHianimeProviderId(providerId) -> {
+                val primary = resolveHianimeMediaCandidates(providerId, episode, audioTrack.toMode())
+                if (audioTrack == AudioTrack.ENGLISH_DUB) {
+                    extraSubtitles = runCatching {
+                        resolveHianimeMediaCandidates(providerId, episode, "sub")
+                            .candidates.flatMap { it.subtitles }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                }
+                primary
+            }
             HentaiStreamParser.isHentaiStreamProviderId(providerId) ->
                 resolveHentaiStreamMediaCandidates(providerId)
             HentaimamaParser.isHentaimamaProviderId(providerId) ->
@@ -556,13 +569,16 @@ class StreamingRepository @Inject constructor(
             else -> {
                 val req = runtime.buildMediaRequest(providerId, episode, audioTrack.toMode())
                 val resp = httpClient.get(req.url, req.headers)
+                extraSubtitles = NativeMiruroParser.parseAllSubtitles(resp.body)
                 runtime.parseMediaResponse(resp.body, audioTrack.toMode())
             }
         }
         if (parsed.candidates.isEmpty()) return emptyList()
 
         val (_, config) = scriptManager.getActiveScriptAndConfig()
+        val mergedExtraSubs = extraSubtitles.distinctBy { it.url }
         val directMp4s = parsed.candidates.filter { it.format != "hls" }.map { cand ->
+            val combinedSubs = (cand.subtitles + mergedExtraSubs).distinctBy { it.url }
             StreamSource(
                 qualityLabel = cand.quality,
                 height = QualitySelector.parseHeight(cand.quality),
@@ -572,7 +588,8 @@ class StreamingRepository @Inject constructor(
                 origin = cand.origin,
                 isHls = false,
                 audioUrl = null,
-                subtitleUrl = cand.subtitleUrl,
+                subtitleUrl = cand.subtitleUrl ?: combinedSubs.firstOrNull()?.url,
+                subtitles = combinedSubs,
             )
         }
 
@@ -580,7 +597,7 @@ class StreamingRepository @Inject constructor(
         val hlsExpanded = coroutineScope {
             hlsCandidates.map { cand ->
                 async {
-                    expandHlsCandidate(cand, config.userAgent)
+                    expandHlsCandidate(cand, config.userAgent, mergedExtraSubs)
                 }
             }.awaitAll().flatten()
         }
@@ -591,6 +608,7 @@ class StreamingRepository @Inject constructor(
     private suspend fun expandHlsCandidate(
         cand: MediaCandidate,
         userAgent: String,
+        extraSubtitles: List<SubtitleTrack> = emptyList(),
     ): List<StreamSource> = runCatching {
         val headers = buildMap {
             put("User-Agent", userAgent)
@@ -599,6 +617,7 @@ class StreamingRepository @Inject constructor(
         }
         val playlistResp = httpClient.get(cand.url, headers, allowCloudflareBypass = false)
         val m3u8 = runtime.parseM3u8(playlistResp.body, cand.url) ?: return@runCatching emptyList()
+        val combinedSubs = (cand.subtitles + extraSubtitles).distinctBy { it.url }
         m3u8.variants.map { variant ->
             StreamSource(
                 qualityLabel = variant.quality,
@@ -609,7 +628,8 @@ class StreamingRepository @Inject constructor(
                 origin = cand.origin,
                 isHls = true,
                 audioUrl = m3u8.audioUrl,
-                subtitleUrl = cand.subtitleUrl,
+                subtitleUrl = cand.subtitleUrl ?: combinedSubs.firstOrNull()?.url,
+                subtitles = combinedSubs,
             )
         }
     }.getOrDefault(emptyList())
@@ -646,13 +666,14 @@ class StreamingRepository @Inject constructor(
             .take(MAX_HIANIME_SERVER_PROBES)
         if (serverEmbeds.isEmpty()) return MediaCandidateList()
 
+        val sourceLabel = if (mode.equals("dub", ignoreCase = true)) "HiAnime • Dub" else "HiAnime • Sub"
         val allCandidates = ArrayList<MediaCandidate>()
         for ((srvName, embedUrl) in serverEmbeds) {
             val parsed = runCatching {
                 val embedResp = httpClient.get(embedUrl, headers, allowCloudflareBypass = false)
                 val jsonText = HianimeParser.extractAndDeobfuscateEmbed(embedResp.body)
                     ?: return@runCatching emptyList()
-                HianimeParser.parseZokoEmbedJson(jsonText, embedUrl).candidates.map { cand ->
+                HianimeParser.parseZokoEmbedJson(jsonText, embedUrl, sourceLabel).candidates.map { cand ->
                     if (cand.server == "ZokoAnime" && srvName.isNotBlank()) {
                         cand.copy(server = srvName)
                     } else {
@@ -888,6 +909,122 @@ class StreamingRepository @Inject constructor(
             AppLog.w(TAG, "Alternate provider same-quality lookup failed: ${err.message}", err)
         }
         collected.distinctBy { it.url }
+    }
+
+    /**
+     * Fetches and aggregates **all** available subtitle tracks across all streaming providers
+     * (Miruro and HiAnime, both Sub and Dub tracks) for [episode] so the player can offer every
+     * available subtitle regardless of which video source or audio track is playing.
+     */
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
+    suspend fun fetchAllEpisodeSubtitles(
+        anilistId: Int?,
+        candidateTitles: List<String>,
+        currentProviderId: String?,
+        episode: String,
+    ): List<SubtitleTrack> = withContext(Dispatchers.IO) {
+        val cleanedTitles = candidateTitles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val collected = ArrayList<SubtitleTrack>()
+        val isAdult = currentProviderId != null && (
+            HentaiStreamParser.isHentaiStreamProviderId(currentProviderId) ||
+                HentaimamaParser.isHentaimamaProviderId(currentProviderId) ||
+                Hanime1Parser.isHanime1ProviderId(currentProviderId)
+            )
+        if (isAdult) return@withContext emptyList()
+
+        val isCurrentlyHianime = currentProviderId != null && HianimeParser.isHianimeProviderId(currentProviderId)
+
+        coroutineScope {
+            val currentJob = if (!currentProviderId.isNullOrBlank()) {
+                async {
+                    fetchSubtitlesFromProvider(currentProviderId, episode)
+                }
+            } else {
+                null
+            }
+
+            val altJob = async {
+                val altIds = LinkedHashSet<String>()
+                if (!isCurrentlyHianime) {
+                    for (q in cleanedTitles.take(2)) {
+                        val hianimeItems = runCatching { searchHianime(q) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrDefault(emptyList())
+                        hianimeItems
+                            .filter { item -> cleanedTitles.any { isExactOrVariantMatch(item, it) } }
+                            .forEach { altIds.add(it.providerId) }
+                        if (altIds.isNotEmpty()) break
+                    }
+                }
+                if (isCurrentlyHianime || currentProviderId.isNullOrBlank()) {
+                    for (q in cleanedTitles.take(2)) {
+                        val miruroItems = runCatching {
+                            val req = runtime.buildSearchRequest(q)
+                            val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
+                            runtime.parseSearchResponse(resp.body)
+                        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+                        miruroItems.filter { item ->
+                            (anilistId != null && anilistId > 0 && item.anilistId == anilistId) ||
+                                cleanedTitles.any { isExactOrVariantMatch(item, it) }
+                        }.forEach { altIds.add(it.providerId) }
+                        if (altIds.isNotEmpty()) break
+                    }
+                }
+                altIds.take(2).flatMap { altId ->
+                    fetchSubtitlesFromProvider(altId, episode)
+                }
+            }
+
+            collected.addAll(currentJob?.await().orEmpty())
+            collected.addAll(altJob.await())
+        }
+        collected.distinctBy { it.url }
+    }
+
+    private suspend fun fetchSubtitlesFromProvider(
+        providerId: String,
+        episode: String,
+    ): List<SubtitleTrack> {
+        return if (HianimeParser.isHianimeProviderId(providerId)) {
+            val subTracks = runCatching {
+                resolveHianimeMediaCandidates(providerId, episode, "sub").candidates.flatMap { it.subtitles }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            val dubTracks = runCatching {
+                resolveHianimeMediaCandidates(providerId, episode, "dub").candidates.flatMap { it.subtitles }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            (subTracks + dubTracks).distinctBy { it.url }
+        } else {
+            runCatching {
+                val req = runtime.buildMediaRequest(providerId, episode, "sub")
+                val resp = httpClient.get(req.url, req.headers, allowCloudflareBypass = false)
+                NativeMiruroParser.parseAllSubtitles(resp.body)
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun collectSubtitlesFromSources(sources: List<StreamSource>): List<SubtitleTrack> {
+        val list = ArrayList<SubtitleTrack>()
+        for (src in sources) {
+            list.addAll(src.subtitles)
+            val fallbackUrl = src.subtitleUrl?.takeIf { it.isNotBlank() }
+            if (fallbackUrl != null && list.none { it.url == fallbackUrl }) {
+                list.add(
+                    SubtitleTrack(
+                        url = fallbackUrl,
+                        label = "English",
+                        language = "en",
+                        sourceName = src.serverName,
+                        isDefault = true,
+                        referer = src.referer,
+                        origin = src.origin,
+                    ),
+                )
+            }
+        }
+        return list.distinctBy { it.url }
     }
 
     private suspend fun resolveHanime1FallbackByTitles(titles: List<String>): List<StreamSource> {

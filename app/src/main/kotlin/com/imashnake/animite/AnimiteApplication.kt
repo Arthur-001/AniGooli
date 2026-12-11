@@ -13,6 +13,7 @@ import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
+import coil3.request.NullRequestDataException
 import coil3.util.DebugLogger
 import com.anigooli.core.logging.AnrWatchdog
 import com.anigooli.core.logging.AppLog
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -68,7 +70,27 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
 
     override fun onCreate() {
         super.onCreate()
+        val metaPrefs = getSharedPreferences(AppUpdateCleanup.PREFS_NAME, MODE_PRIVATE)
+        val prevVersionCode = metaPrefs.getInt(AppUpdateCleanup.KEY_LAST_VERSION_CODE, -1)
+        val cleanup = AppUpdateCleanup.cleanTransientCachesOnUpdate(
+            previousVersionCode = prevVersionCode,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            preBufferDir = File(cacheDir, "prebuffer"),
+            logsDir = File(filesDir, "logs"),
+            logsExportDir = File(cacheDir, "logs_export"),
+            onClearActiveLogger = { appLogger.clearLogs() },
+        )
+        if (cleanup.didRun) {
+            metaPrefs.edit().putInt(AppUpdateCleanup.KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
+        }
         appLogger.initialize(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        if (cleanup.didRun) {
+            AppLog.i(
+                TAG,
+                "Post-update cleanup finished (v${cleanup.previousVersionCode} -> " +
+                    "v${cleanup.currentVersionCode}): cleared logs and pre-buffer cache",
+            )
+        }
         CrashHandler.install()
         ExitReasonMonitor.reportHistoricalExits(this)
         AnrWatchdog.start()
@@ -122,6 +144,9 @@ class AnimiteApplication : Application(), SingletonImageLoader.Factory, Configur
             .eventListener(
                 object : EventListener() {
                     override fun onError(request: ImageRequest, result: ErrorResult) {
+                        if (request.data == null || result.throwable is NullRequestDataException) {
+                            return
+                        }
                         val host = request.data?.toString()?.substringBefore('?')?.take(MAX_COIL_URL_CHARS) ?: "unknown"
                         AppLog.w(
                             LogChannel.API,

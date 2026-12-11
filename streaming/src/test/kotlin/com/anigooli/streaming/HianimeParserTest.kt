@@ -91,4 +91,23 @@ class HianimeParserTest {
         assertEquals("https://subs.example.com/en.vtt", cand.subtitleUrl)
         assertTrue(cand.format == "hls")
     }
+
+    @Test
+    fun `zoko parser collects all non-thumbnail subtitle languages`() {
+        val payload = """
+            {
+              "src":"https://hls.example.com/master.m3u8",
+              "subtitles":[
+                {"src":"https://subs.example.com/en.vtt","label":"English","default":true},
+                {"src":"https://subs.example.com/ar.vtt","label":"Arabic"},
+                {"src":"https://subs.example.com/thumbnails.vtt","label":"Thumbnails","kind":"thumbnails"}
+              ]
+            }
+        """.trimIndent()
+        val parsed = HianimeParser.parseZokoEmbedJson(payload, "https://zokoanime.video/1", "HiAnime • Sub")
+        val cand = parsed.candidates.first()
+        assertEquals(2, cand.subtitles.size)
+        assertEquals(listOf("English", "Arabic"), cand.subtitles.map { it.label })
+        assertEquals("HiAnime • Sub", cand.subtitles.first().sourceName)
+    }
 }

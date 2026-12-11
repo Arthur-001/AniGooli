@@ -319,15 +319,24 @@ class PreBufferManager @Inject constructor(
         return store.hasVerifiedCompleteCache(slotKey) != null
     }
 
-    /** Returns a cached [StreamSource] for [anilistId] + [episode] if reusable cache exists on disk. */
-    fun findCachedSourceForEpisode(anilistId: Int, episode: String): StreamSource? {
-        val (_, meta) = store.findCachedSlot(anilistId, episode) ?: return null
+    /** Returns a cached [StreamSource] for [anilistId] + [episode] matching [preferredAudioName] if reusable cache exists on disk. */
+    fun findCachedSourceForEpisode(
+        anilistId: Int,
+        episode: String,
+        preferredAudioName: String? = null,
+    ): StreamSource? {
+        val (_, meta) = store.findCachedSlot(
+            anilistId = anilistId,
+            episode = episode,
+            preferredAudio = preferredAudioName,
+            requireAudioMatch = preferredAudioName != null,
+        ) ?: return null
         return buildSourceFromMeta(meta, fallback = null)
     }
 
     /**
      * Finds the best cached slot for launching [anilistId] + [episode] immediately without network calls,
-     * preferring [preferredAudio] and [preferredQuality].
+     * strictly matching [preferredAudioName] when provided and preferring [preferredQuality].
      */
     fun findCachedSlotForLaunch(
         anilistId: Int,
@@ -340,6 +349,7 @@ class PreBufferManager @Inject constructor(
             episode = episode,
             preferredAudio = preferredAudioName,
             preferredQuality = preferredQuality,
+            requireAudioMatch = preferredAudioName != null,
         ) ?: return null
         return CachedEpisodeLaunch(
             slotKey = key,
@@ -655,32 +665,48 @@ class PreBufferManager @Inject constructor(
                 _state.value = PreBufferState(activeSlotKey = slotKey, isEnabled = false)
                 break
             }
-            if (index > 0) {
-                val existing = store.readMeta(slotKey)
-                if (existing != null && !PreBufferPolicy.isSameStream(existing.streamUrl, candidate.url)) {
-                    store.clearSlot(slotKey)
+            val onBackupActivated: (() -> Unit)? = if (index > 0) {
+                {
+                    AppLog.w(
+                        TAG,
+                        "Pre-buffer failover for $slotKey -> ${candidate.serverName} (${candidate.qualityLabel}) " +
+                            MemoryTelemetry.formatMemorySummary(context, store.totalSizeBytes()),
+                    )
+                    activeJobSource = candidate
+                    activeJobStreamUrl = candidate.url
+                    _failoverSuggestion.tryEmit(
+                        PreBufferFailoverEvent(
+                            slotKey = slotKey,
+                            newSource = candidate,
+                            reason = "Primary pre-buffer source stalled or failed",
+                        ),
+                    )
                 }
-                AppLog.w(
-                    TAG,
-                    "Pre-buffer failover for $slotKey -> ${candidate.serverName} (${candidate.qualityLabel}) " +
-                        MemoryTelemetry.formatMemorySummary(context, store.totalSizeBytes()),
-                )
-                activeJobSource = candidate
-                activeJobStreamUrl = candidate.url
-                _failoverSuggestion.tryEmit(
-                    PreBufferFailoverEvent(
-                        slotKey = slotKey,
-                        newSource = candidate,
-                        reason = "Primary pre-buffer source stalled or failed",
-                    ),
-                )
+            } else {
+                null
             }
 
             val outcome = runCatching {
                 if (candidate.isHls) {
-                    prefetchHlsForward(slotKey, candidate, capBytes, anilistId, episode, audioTrack)
+                    prefetchHlsForward(
+                        slotKey = slotKey,
+                        source = candidate,
+                        capBytes = capBytes,
+                        anilistId = anilistId,
+                        episode = episode,
+                        audioTrack = audioTrack,
+                        onBackupActivated = onBackupActivated,
+                    )
                 } else {
-                    prefetchMp4Forward(slotKey, candidate, capBytes, anilistId, episode, audioTrack)
+                    prefetchMp4Forward(
+                        slotKey = slotKey,
+                        source = candidate,
+                        capBytes = capBytes,
+                        anilistId = anilistId,
+                        episode = episode,
+                        audioTrack = audioTrack,
+                        onBackupActivated = onBackupActivated,
+                    )
                 }
             }
             if (outcome.isSuccess) {
@@ -702,9 +728,18 @@ class PreBufferManager @Inject constructor(
         anilistId: Int,
         episode: String,
         audioTrack: String,
+        onBackupActivated: (() -> Unit)? = null,
     ): Boolean {
         if (capBytes <= 0L) return false
-        val prepared = prepareHlsSlot(slotKey, source, capBytes, anilistId, episode, audioTrack) ?: return false
+        val prepared = prepareHlsSlot(
+            slotKey = slotKey,
+            source = source,
+            capBytes = capBytes,
+            anilistId = anilistId,
+            episode = episode,
+            audioTrack = audioTrack,
+            onBackupActivated = onBackupActivated,
+        ) ?: return false
         var meta = prepared.meta
         currentPlaylistDurationMs = meta.totalDurationMs
         currentSegmentStartTimes = meta.segmentStartTimesMs
@@ -913,10 +948,13 @@ class PreBufferManager @Inject constructor(
         anilistId: Int,
         episode: String,
         audioTrack: String,
+        onBackupActivated: (() -> Unit)? = null,
     ): PreparedHls? {
         val existing = store.readMeta(slotKey)
+        val allowCachedPlaylist = onBackupActivated == null ||
+            (existing != null && PreBufferPolicy.isSameStream(existing.streamUrl, source.url))
         val playlistText = fetchString(source.url, source.referer, source.origin)
-            ?: store.getPlaylistBytes(slotKey, source.url)?.toString(Charsets.UTF_8)
+            ?: if (allowCachedPlaylist) store.getPlaylistBytes(slotKey, source.url)?.toString(Charsets.UTF_8) else null
             ?: return null
 
         var parsed = HlsPlaylistParser.parseMediaPlaylist(playlistText, source.url)
@@ -925,13 +963,18 @@ class PreBufferManager @Inject constructor(
         if (parsed.isMasterPlaylist && parsed.segmentUrls.isNotEmpty()) {
             resolvedPlaylistUrl = parsed.segmentUrls.first()
             subPlaylistText = fetchString(resolvedPlaylistUrl, source.referer, source.origin)
-                ?: store.getPlaylistBytes(slotKey, resolvedPlaylistUrl)?.toString(Charsets.UTF_8)
+                ?: if (allowCachedPlaylist) {
+                    store.getPlaylistBytes(slotKey, resolvedPlaylistUrl)?.toString(Charsets.UTF_8)
+                } else {
+                    null
+                }
                 ?: return null
             parsed = HlsPlaylistParser.parseMediaPlaylist(subPlaylistText, resolvedPlaylistUrl)
         }
         val segmentUrls = parsed.segmentUrls
         if (segmentUrls.isEmpty()) return null
 
+        onBackupActivated?.invoke()
         val canReuseExisting = existing != null && (
             PreBufferPolicy.isSameStream(existing.streamUrl, source.url) ||
                 store.canReuseSegmentsForNewPlaylist(existing, segmentUrls.size, parsed.totalDurationMs)
@@ -1066,16 +1109,18 @@ class PreBufferManager @Inject constructor(
         anilistId: Int,
         episode: String,
         audioTrack: String,
+        onBackupActivated: (() -> Unit)? = null,
     ): Boolean {
         if (capBytes <= 0L) return false
         val existing = store.readMeta(slotKey)
         val sameStream = existing != null && PreBufferPolicy.isSameStream(existing.streamUrl, source.url)
-        if (existing != null && !sameStream) {
-            store.clearSlot(slotKey)
-        }
         val probedTotal = existing?.takeIf { sameStream }?.mp4TotalBytes?.takeIf { it > 0L }
             ?: probeMp4TotalLength(source)
         if (probedTotal <= 0L) return false
+        onBackupActivated?.invoke()
+        if (existing != null && !sameStream) {
+            store.clearSlot(slotKey)
+        }
 
         val totalBlocks = ((probedTotal + MP4_BLOCK_BYTES - 1L) / MP4_BLOCK_BYTES).toInt().coerceAtLeast(1)
         val completed = if (sameStream && existing != null) {

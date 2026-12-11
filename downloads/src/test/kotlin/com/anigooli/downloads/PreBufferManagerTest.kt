@@ -251,4 +251,75 @@ class PreBufferManagerTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `findCachedSlot strictly isolates Japanese and English Dub slots for same episode`() {
+        val root = Files.createTempDirectory("anigooli_disk_pb_lang").toFile()
+        try {
+            val store = DiskPreBufferStore(root)
+            val jpSlot = PreBufferPolicy.slotKey(999, "4", "1080p", "JAPANESE")
+            store.putPlaylist(jpSlot, "https://cdn.example/jp.m3u8", "#EXTM3U\n".toByteArray())
+            store.putSegmentBytes(jpSlot, 0, ByteArray(64))
+            store.writeMeta(
+                jpSlot,
+                PreBufferSlotMeta(
+                    anilistId = 999,
+                    episode = "4",
+                    audioTrack = "", // Legacy slot with blank audioTrack should still infer JAPANESE from key
+                    streamUrl = "https://cdn.example/jp.m3u8",
+                    isHls = true,
+                    segmentUrls = listOf("s0"),
+                    completedSegmentIndices = setOf(0),
+                    qualityLabel = "1080p",
+                ),
+            )
+
+            // Requesting ENGLISH_DUB must NOT return the cached JAPANESE slot
+            assertNull(
+                store.findCachedSlot(
+                    anilistId = 999,
+                    episode = "4",
+                    preferredAudio = "ENGLISH_DUB",
+                    preferredQuality = "1080p",
+                ),
+            )
+            // Requesting JAPANESE returns the matching JAPANESE slot
+            val jpMatch = store.findCachedSlot(
+                anilistId = 999,
+                episode = "4",
+                preferredAudio = "JAPANESE",
+                preferredQuality = "1080p",
+            )
+            assertNotNull(jpMatch)
+            assertEquals(jpSlot, jpMatch!!.first)
+
+            // Caching ENGLISH_DUB creates its own isolated slot and matches ENGLISH_DUB cleanly
+            val dubSlot = PreBufferPolicy.slotKey(999, "4", "1080p", "ENGLISH_DUB")
+            store.putPlaylist(dubSlot, "https://cdn.example/dub.m3u8", "#EXTM3U\n".toByteArray())
+            store.putSegmentBytes(dubSlot, 0, ByteArray(64))
+            store.writeMeta(
+                dubSlot,
+                PreBufferSlotMeta(
+                    anilistId = 999,
+                    episode = "4",
+                    audioTrack = "ENGLISH_DUB",
+                    streamUrl = "https://cdn.example/dub.m3u8",
+                    isHls = true,
+                    segmentUrls = listOf("d0"),
+                    completedSegmentIndices = setOf(0),
+                    qualityLabel = "1080p",
+                ),
+            )
+            val dubMatch = store.findCachedSlot(
+                anilistId = 999,
+                episode = "4",
+                preferredAudio = "ENGLISH_DUB",
+                preferredQuality = "1080p",
+            )
+            assertNotNull(dubMatch)
+            assertEquals(dubSlot, dubMatch!!.first)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

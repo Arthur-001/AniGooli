@@ -163,7 +163,7 @@ internal fun AniGooliSettingsSections(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("English Subtitles ON by default", style = MaterialTheme.typography.bodyMedium)
+                    Text("Subtitles ON by default", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = defaultSubs, onCheckedChange = viewModel::setDefaultSubtitlesEnabled)
                 }
                 Row(

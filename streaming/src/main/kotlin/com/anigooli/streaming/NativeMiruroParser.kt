@@ -19,6 +19,8 @@ data class MediaCandidate(
     val origin: String = "",
     /** Optional English subtitle file URL. */
     val subtitleUrl: String? = null,
+    /** All available subtitle tracks extracted from this provider. */
+    val subtitles: List<SubtitleTrack> = emptyList(),
 )
 
 /** Wrapper around extracted episode media candidates. */
@@ -174,10 +176,50 @@ object NativeMiruroParser {
         val candidates = ArrayList<MediaCandidate>()
         for (kind in wanted) {
             val matchedTrack = trackObjects.firstOrNull { matchStringProp(it, "track") == kind } ?: continue
-            collectCandidatesFromTrack(matchedTrack, hoisted, candidates)
+            val sourceLabel = if (kind.equals("dub", ignoreCase = true)) "Miruro • Dub" else "Miruro • Sub"
+            collectCandidatesFromTrack(matchedTrack, hoisted, sourceLabel, candidates)
             if (candidates.isNotEmpty()) break
         }
         return MediaCandidateList(candidates)
+    }
+
+    /**
+     * Parses **all** subtitle tracks across every track kind (`ssub`, `sub`, `dub`) and provider
+     * in a miruro episode watch page, regardless of language, filtering out thumbnail sprites.
+     */
+    fun parseAllSubtitles(html: String): List<SubtitleTrack> {
+        val marker = tracksMarkerRegex.find(html) ?: return emptyList()
+        val hoisted = html.substring(0, marker.range.first)
+        val tracksSlice = extractBalancedSlice(html, marker.range.last, '[', ']')
+        if (tracksSlice.length < 2) return emptyList()
+        val trackObjects = splitTopLevelObjects(tracksSlice.substring(1, tracksSlice.length - 1))
+        val collected = ArrayList<SubtitleTrack>()
+        for (trackBlock in trackObjects) {
+            val trackKind = matchStringProp(trackBlock, "track")
+            val sourceLabel = if (trackKind.equals("dub", ignoreCase = true)) "Miruro • Dub" else "Miruro • Sub"
+            val provObjects = extractNestedObjects(trackBlock, providersRegex).ifEmpty { listOf(trackBlock) }
+            for (prov in provObjects) {
+                val firstServer = extractNestedObjects(prov, serversRegex).firstOrNull()
+                val referer = firstServer?.let {
+                    matchStringProp(it, "Referer").ifEmpty { matchStringProp(it, "referer") }
+                }.orEmpty()
+                val origin = firstServer?.let {
+                    matchStringProp(it, "Origin")
+                        .ifEmpty { matchStringProp(it, "origin") }
+                        .ifEmpty { deriveOrigin(referer) }
+                }.orEmpty()
+                collected.addAll(
+                    extractAllSubtitlesFromProvider(
+                        provBlock = prov,
+                        hoisted = hoisted,
+                        sourceName = sourceLabel,
+                        referer = referer,
+                        origin = origin,
+                    ),
+                )
+            }
+        }
+        return collected.distinctBy { it.url }
     }
 
     /** Parses an HLS master playlist into resolved variants and optional audio track URL. */
@@ -231,12 +273,28 @@ object NativeMiruroParser {
     private fun collectCandidatesFromTrack(
         trackBlock: String,
         hoisted: String,
+        sourceName: String,
         out: MutableList<MediaCandidate>,
     ) {
         val provObjects = extractNestedObjects(trackBlock, providersRegex).ifEmpty { listOf(trackBlock) }
         for (prov in provObjects) {
             val subUrl = pickEnglishSubtitle(prov, hoisted)
             val srvObjects = extractNestedObjects(prov, serversRegex).ifEmpty { listOf(prov) }
+            val firstReferer = srvObjects.firstOrNull()?.let {
+                matchStringProp(it, "Referer").ifEmpty { matchStringProp(it, "referer") }
+            }.orEmpty()
+            val firstOrigin = srvObjects.firstOrNull()?.let {
+                matchStringProp(it, "Origin")
+                    .ifEmpty { matchStringProp(it, "origin") }
+                    .ifEmpty { deriveOrigin(firstReferer) }
+            }.orEmpty()
+            val allSubs = extractAllSubtitlesFromProvider(
+                provBlock = prov,
+                hoisted = hoisted,
+                sourceName = sourceName,
+                referer = firstReferer,
+                origin = firstOrigin,
+            )
             for (srv in srvObjects) {
                 val serverName = matchStringProp(srv, "server")
                     .ifEmpty { matchStringProp(srv, "name") }
@@ -261,6 +319,7 @@ object NativeMiruroParser {
                             referer = referer,
                             origin = origin,
                             subtitleUrl = subUrl,
+                            subtitles = allSubs,
                         )
                     )
                 }
@@ -275,24 +334,69 @@ object NativeMiruroParser {
         return splitTopLevelObjects(slice.substring(1, slice.length - 1))
     }
 
-    private fun pickEnglishSubtitle(provBlock: String, hoisted: String): String? {
-        val subSlice = subArrayRegex.find(provBlock)?.let { m ->
+    private fun extractAllSubtitlesFromProvider(
+        provBlock: String,
+        hoisted: String,
+        sourceName: String,
+        referer: String = "",
+        origin: String = "",
+    ): List<SubtitleTrack> {
+        val subSlice = extractSubtitleSlice(provBlock, hoisted)
+        if (subSlice.length < 2) return emptyList()
+        val subObjects = splitTopLevelObjects(subSlice.substring(1, subSlice.length - 1))
+        val tracks = ArrayList<SubtitleTrack>()
+        for (obj in subObjects) {
+            val lang = matchStringProp(obj, "language").ifEmpty { matchStringProp(obj, "lang") }
+            val label = matchStringProp(obj, "label")
+            val kind = matchStringProp(obj, "kind")
+            val file = matchStringProp(obj, "file").ifEmpty { matchStringProp(obj, "url") }
+            if (file.isEmpty() || isThumbnailSubtitle(label, kind, file)) continue
+            tracks.add(
+                SubtitleTrack(
+                    url = file,
+                    label = label.ifEmpty { lang.ifEmpty { "Subtitle" } },
+                    language = lang.ifEmpty { label },
+                    sourceName = sourceName,
+                    isDefault = defaultTrueRegex.containsMatchIn(obj),
+                    referer = referer,
+                    origin = origin,
+                ),
+            )
+        }
+        return tracks.distinctBy { it.url }
+    }
+
+    private fun isThumbnailSubtitle(label: String, kind: String, url: String): Boolean {
+        return kind.equals("thumbnails", ignoreCase = true) ||
+            label.contains("thumb", ignoreCase = true) ||
+            label.contains("sprite", ignoreCase = true) ||
+            url.contains("sprite", ignoreCase = true) ||
+            url.contains("thumbnail", ignoreCase = true)
+    }
+
+    private fun extractSubtitleSlice(provBlock: String, hoisted: String): String {
+        return subArrayRegex.find(provBlock)?.let { m ->
             extractBalancedSlice(provBlock, m.range.last, '[', ']')
         } ?: run {
-            val varName = subVarRegex.find(provBlock)?.groupValues?.getOrNull(1) ?: return null
+            val varName = subVarRegex.find(provBlock)?.groupValues?.getOrNull(1) ?: return ""
             val escaped = Regex.escape(varName)
             val hoistedRe = Regex("""$escaped\[\d+\]\s*=\s*\{[^;]*""")
             val entries = hoistedRe.findAll(hoisted).map { it.value }.toList()
             if (entries.isEmpty()) "" else "[${entries.joinToString(",")}]"
         }
+    }
+
+    private fun pickEnglishSubtitle(provBlock: String, hoisted: String): String? {
+        val subSlice = extractSubtitleSlice(provBlock, hoisted)
         if (subSlice.length < 2) return null
         val subObjects = splitTopLevelObjects(subSlice.substring(1, subSlice.length - 1))
         var fallback: String? = null
         for (obj in subObjects) {
             val lang = matchStringProp(obj, "language").ifEmpty { matchStringProp(obj, "lang") }
             val label = matchStringProp(obj, "label")
+            val kind = matchStringProp(obj, "kind")
             val file = matchStringProp(obj, "file").ifEmpty { matchStringProp(obj, "url") }
-            if (file.isEmpty()) continue
+            if (file.isEmpty() || isThumbnailSubtitle(label, kind, file)) continue
             if (!enLangRegex.matches(lang) && !enLangRegex.matches(label)) continue
             if (defaultTrueRegex.containsMatchIn(obj)) return file
             if (fallback == null) fallback = file

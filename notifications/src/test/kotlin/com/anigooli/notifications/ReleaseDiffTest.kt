@@ -59,4 +59,48 @@ class ReleaseDiffTest {
         val diff3 = ReleaseDiffEngine.diff(previous = diff2.updatedTracker, remote = secondSnapshot)
         assertTrue(diff3.events.isEmpty())
     }
+
+    @Test
+    fun `suppresses new episode notification when user already watched that episode`() {
+        val initial = ReleaseDiffEngine.diff(
+            previous = null,
+            remote = RemoteAnimeSnapshot(
+                anilistId = 200,
+                title = "Solo Leveling",
+                airedEpisodeCount = 7,
+                relations = emptyList(),
+            ),
+        ).updatedTracker
+
+        // Episode 8 airs, but the user already watched Episode 8
+        val watchedDiff = ReleaseDiffEngine.diff(
+            previous = initial,
+            remote = RemoteAnimeSnapshot(
+                anilistId = 200,
+                title = "Solo Leveling",
+                airedEpisodeCount = 8,
+                relations = emptyList(),
+                watchedEpisodeNumbers = setOf("8"),
+                highestWatchedEpisode = 8,
+            ),
+        )
+        assertTrue(watchedDiff.events.isEmpty())
+        assertEquals(8, watchedDiff.updatedTracker.lastKnownAiredEpisode)
+
+        // Episode 9 airs and user has NOT watched Episode 9 yet -> notification fires
+        val unwatchedDiff = ReleaseDiffEngine.diff(
+            previous = watchedDiff.updatedTracker,
+            remote = RemoteAnimeSnapshot(
+                anilistId = 200,
+                title = "Solo Leveling",
+                airedEpisodeCount = 9,
+                relations = emptyList(),
+                watchedEpisodeNumbers = setOf("8"),
+                highestWatchedEpisode = 8,
+            ),
+        )
+        assertEquals(1, unwatchedDiff.events.size)
+        val epEvent = unwatchedDiff.events.first() as ReleaseEvent.NewEpisode
+        assertEquals(9, epEvent.episodeNumber)
+    }
 }

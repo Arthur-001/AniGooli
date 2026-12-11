@@ -6,14 +6,17 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Rational
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -174,6 +177,7 @@ private const val MAX_POLL_ELAPSED_MULTIPLIER = 3L
 private const val MS_PER_SECOND = 1000L
 private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3600L
+private const val MAX_IMPORT_SUB_BYTES = 10 * 1024 * 1024
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 private enum class GestureHudType { SEEK, VOLUME, BRIGHTNESS, SPEED }
@@ -321,10 +325,35 @@ private fun PlayerScreen(
     var pinchScale by remember { mutableFloatStateOf(1f) }
 
     var showQualitySheet by remember { mutableStateOf(false) }
-    var showAudioSubSheet by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showSubtitleStylePanel by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
+
+    val subtitleImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val resolver = context.contentResolver
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Imported.srt"
+        val bytes = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                val raw = stream.readBytes()
+                if (raw.size > MAX_IMPORT_SUB_BYTES) null else raw
+            }
+        }.getOrNull()
+        if (bytes != null) {
+            eventLogger.logUiAction("import_subtitle", displayName)
+            viewModel.importLocalSubtitle(displayName, bytes)
+            showSubtitleSheet = false
+        } else {
+            Toast.makeText(context, "Unable to read subtitle file", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     var activeHud by remember { mutableStateOf<GestureHudType?>(null) }
     var seekPreviewMs by remember { mutableLongStateOf(0L) }
@@ -676,11 +705,12 @@ private fun PlayerScreen(
         }
     }
 
-    // Apply per-anime subtitle toggle immediately without reloading video
-    LaunchedEffect(state.isSubtitlesEnabled, state.selectedSource, state.localVideoPath) {
+    // Apply per-anime subtitle toggle immediately; disable ExoPlayer text track when Compose renders subtitles
+    val hasExternalComposeSubtitles = state.subtitleCues.isNotEmpty()
+    LaunchedEffect(state.isSubtitlesEnabled, state.selectedSource, state.localVideoPath, hasExternalComposeSubtitles) {
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !state.isSubtitlesEnabled)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !state.isSubtitlesEnabled || hasExternalComposeSubtitles)
             .setPreferredTextLanguage("en")
             .build()
     }
@@ -766,7 +796,11 @@ private fun PlayerScreen(
                     useController = false
                     keepScreenOn = true
                     subtitleView?.setApplyEmbeddedStyles(true)
-                    subtitleView?.visibility = View.VISIBLE
+                    subtitleView?.visibility = if (state.subtitleCues.isNotEmpty() || !state.isSubtitlesEnabled) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
                     player = exoPlayer
                 }
             },
@@ -776,6 +810,11 @@ private fun PlayerScreen(
                 }
                 view.resizeMode = state.aspectMode.media3ResizeMode
                 view.keepScreenOn = isPlaying
+                view.subtitleView?.visibility = if (state.subtitleCues.isNotEmpty() || !state.isSubtitlesEnabled) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -1012,9 +1051,14 @@ private fun PlayerScreen(
         if (((state.isSubtitlesEnabled && state.subtitleCues.isNotEmpty()) || showSubtitleStylePanel) &&
             !isInPipMode
         ) {
-            val activeLines = remember(currentPosMs, state.subtitleCues, state.isSubtitlesEnabled) {
+            val activeLines = remember(
+                currentPosMs,
+                state.subtitleCues,
+                state.isSubtitlesEnabled,
+                state.subtitleDelayMs,
+            ) {
                 if (state.isSubtitlesEnabled) {
-                    SubtitleParser.activeCueTexts(state.subtitleCues, currentPosMs)
+                    SubtitleParser.activeCueTexts(state.subtitleCues, currentPosMs, state.subtitleDelayMs)
                 } else {
                     emptyList()
                 }
@@ -1133,13 +1177,9 @@ private fun PlayerScreen(
                         eventLogger.logUiAction("open_quality_sheet")
                         showQualitySheet = true
                     },
-                    onOpenAudioSubs = {
-                        eventLogger.logUiAction("open_audio_sub_sheet")
-                        showAudioSubSheet = true
-                    },
-                    onOpenSubtitleStyle = {
-                        eventLogger.logUiAction("open_subtitle_style")
-                        showSubtitleStylePanel = true
+                    onOpenSubtitles = {
+                        eventLogger.logUiAction("open_subtitle_sheet")
+                        showSubtitleSheet = true
                     },
                     onOpenSpeed = {
                         eventLogger.logUiAction("open_speed_sheet")
@@ -1191,10 +1231,17 @@ private fun PlayerScreen(
         if (showSubtitleStylePanel && !isInPipMode) {
             SubtitleStylePanel(
                 style = state.subtitleStyle,
+                subtitleDelayMs = state.subtitleDelayMs,
+                onAdjustDelay = viewModel::adjustSubtitleDelay,
+                onResetDelay = viewModel::resetSubtitleDelay,
                 onFontFamilyChange = viewModel::setSubtitleFontFamily,
+                onFontWeightChange = viewModel::setSubtitleFontWeight,
                 onFontSizeChange = viewModel::setSubtitleFontSize,
+                onLineSpacingChange = viewModel::setSubtitleLineSpacing,
                 onVerticalPositionChange = viewModel::setSubtitleVerticalPosition,
                 onWidthFractionChange = viewModel::setSubtitleWidthFraction,
+                onTextColorChange = viewModel::setSubtitleTextColor,
+                onEdgeStyleChange = viewModel::setSubtitleEdgeStyle,
                 onBackgroundEnabledChange = viewModel::setSubtitleBackgroundEnabled,
                 onBackgroundColorChange = viewModel::setSubtitleBackgroundColor,
                 onBackgroundOpacityChange = viewModel::setSubtitleBackgroundOpacity,
@@ -1240,25 +1287,42 @@ private fun PlayerScreen(
         )
     }
 
-    if (showAudioSubSheet) {
-        AudioSubPickerSheet(
-            audioTrack = state.audioTrack,
+    if (showSubtitleSheet) {
+        SubtitleMenuSheet(
             subtitlesEnabled = state.isSubtitlesEnabled,
+            availableSubtitles = state.availableSubtitles,
+            selectedSubtitle = state.selectedSubtitle,
+            isFetchingSubtitles = state.isFetchingSubtitles,
+            subtitleDelayMs = state.subtitleDelayMs,
             isLocalFile = state.isLocalFile,
-            onSelectAudio = { track ->
-                showAudioSubSheet = false
-                eventLogger.logUiAction("select_audio", track.name)
-                viewModel.switchAudioTrack(track, exoPlayer.currentPosition)
-            },
             onToggleSubtitles = { enabled ->
                 eventLogger.logUiAction("toggle_subtitles", "$enabled")
                 viewModel.setSubtitlesEnabled(enabled)
             },
+            onSelectTrack = { track ->
+                eventLogger.logUiAction("select_subtitle_track", "${track.label}/${track.sourceName}")
+                viewModel.selectSubtitleTrack(track)
+            },
+            onDownloadTrack = { track ->
+                eventLogger.logUiAction("download_subtitle_track", track?.label ?: "active")
+                viewModel.downloadSubtitleTrack(track)
+            },
+            onImportSubtitle = {
+                eventLogger.logUiAction("launch_import_subtitle")
+                subtitleImportLauncher.launch(arrayOf("*/*"))
+            },
+            onFetchAllSources = {
+                eventLogger.logUiAction("fetch_all_subtitles")
+                viewModel.fetchAllSubtitleSources(quiet = false)
+            },
+            onAdjustDelay = viewModel::adjustSubtitleDelay,
+            onSetDelayMs = viewModel::setSubtitleDelayMs,
+            onResetDelay = viewModel::resetSubtitleDelay,
             onOpenSubtitleStyle = {
-                showAudioSubSheet = false
+                showSubtitleSheet = false
                 showSubtitleStylePanel = true
             },
-            onDismiss = { showAudioSubSheet = false },
+            onDismiss = { showSubtitleSheet = false },
         )
     }
 
@@ -1418,8 +1482,7 @@ private fun PlayerControlsOverlay(
     onDownload: () -> Unit,
     onOpenMpv: () -> Unit,
     onOpenQuality: () -> Unit,
-    onOpenAudioSubs: () -> Unit,
-    onOpenSubtitleStyle: () -> Unit,
+    onOpenSubtitles: () -> Unit,
     onOpenSpeed: () -> Unit,
     onCycleAspect: () -> Unit,
 ) {
@@ -1572,15 +1635,10 @@ private fun PlayerControlsOverlay(
                         onClick = onOpenQuality,
                     )
                 }
-                val audioLabel = if (state.audioTrack == AudioTrack.ENGLISH_DUB) "EN Dub" else "Japanese"
-                val subLabel = if (state.isSubtitlesEnabled) "Sub ON" else "Sub OFF"
+                val subLabel = if (state.isSubtitlesEnabled) "Subtitle • ON" else "Subtitle • OFF"
                 ControlPillButton(
-                    label = "$audioLabel • $subLabel",
-                    onClick = onOpenAudioSubs,
-                )
-                ControlPillButton(
-                    label = "Sub Style",
-                    onClick = onOpenSubtitleStyle,
+                    label = subLabel,
+                    onClick = onOpenSubtitles,
                 )
                 ControlPillButton(
                     label = "${state.playbackSpeed}x",
@@ -1808,68 +1866,6 @@ private fun QualityPickerSheet(
                         if (isSelected) Icon(Icons.Rounded.Check, contentDescription = null)
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AudioSubPickerSheet(
-    audioTrack: AudioTrack,
-    subtitlesEnabled: Boolean,
-    isLocalFile: Boolean,
-    onSelectAudio: (AudioTrack) -> Unit,
-    onToggleSubtitles: (Boolean) -> Unit,
-    onOpenSubtitleStyle: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            Text(
-                text = "Audio & Subtitles (Saved for this Anime)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            if (!isLocalFile) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AudioTrack.entries.forEach { track ->
-                        val active = audioTrack == track
-                        OutlinedButton(
-                            onClick = { onSelectAudio(track) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                text = if (track == AudioTrack.JAPANESE) "Japanese" else "English Dub",
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            )
-                            if (active) {
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("English Subtitles", style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = subtitlesEnabled, onCheckedChange = onToggleSubtitles)
-            }
-            OutlinedButton(
-                onClick = onOpenSubtitleStyle,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Customize Subtitle Style")
             }
         }
     }

@@ -23,6 +23,7 @@ import com.imashnake.animite.api.preferences.PreferencesRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
@@ -106,6 +107,14 @@ class ReleaseCheckWorker @AssistedInject constructor(
                         )
                     }
 
+                    val watchedEps = libraryDao.getWatchedEpisodesOnce(media.id).toSet()
+                    val offlineEntry = libraryDao.getByAnilistId(media.id)
+                    val watchHistory = libraryDao.getWatchHistoryById(media.id)
+                    val maxMarkedEp = watchedEps.mapNotNull { it.trim().toDoubleOrNull()?.toInt() }.maxOrNull() ?: 0
+                    val historyEp = watchHistory?.lastEpisodeWatched?.trim()?.toDoubleOrNull()?.toInt() ?: 0
+                    val offlineCount = offlineEntry?.episodesWatched ?: 0
+                    val highestWatched = maxOf(maxMarkedEp, historyEp, offlineCount)
+
                     val previous = libraryDao.getReleaseTracker(media.id)
                     val diff = ReleaseDiffEngine.diff(
                         previous = previous,
@@ -114,6 +123,8 @@ class ReleaseCheckWorker @AssistedInject constructor(
                             title = title,
                             airedEpisodeCount = aired,
                             relations = relations,
+                            watchedEpisodeNumbers = watchedEps,
+                            highestWatchedEpisode = highestWatched,
                         ),
                     )
                     libraryDao.upsertReleaseTracker(diff.updatedTracker)
@@ -136,6 +147,7 @@ class ReleaseCheckWorker @AssistedInject constructor(
                     }
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 AppLog.w(TAG, "Batch release check skipped: ${err.message}")
             }
         }

@@ -197,7 +197,7 @@ interface LibraryDao {
         ReleaseTrackerEntity::class,
         WatchedEpisodeEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class LibraryDatabase : RoomDatabase() {

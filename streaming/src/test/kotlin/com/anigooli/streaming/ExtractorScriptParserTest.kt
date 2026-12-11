@@ -103,4 +103,25 @@ class ExtractorScriptParserTest {
         assertNull(NativeMiruroParser.parseDubEpisodeCount(unknownHtml))
         assertEquals(allEps, NativeMiruroParser.resolveDubEpisodes(allEps, null))
     }
+
+    @Test
+    fun `native miruro parser extracts all subtitle languages across sub and dub skipping thumbnails`() {
+        val mediaHtml = """
+            tracks:[
+              {track:"sub",providers:[{provider:"kiwi",subtitles:[
+                {language:"English",file:"https://cdn.example/en.vtt",default:true},
+                {language:"Japanese",file:"https://cdn.example/ja.vtt"},
+                {language:"Thumbnails",kind:"thumbnails",file:"https://cdn.example/thumbs.vtt"}
+              ],servers:[{server:"VidHide",Referer:"https://ref.example/",streams:[{url:"https://hls.example/master.m3u8",format:"hls",quality:"1080p"}]}]}]},
+              {track:"dub",providers:[{provider:"zoro",subtitles:[
+                {language:"Spanish",file:"https://cdn.example/es.vtt"}
+              ],servers:[{server:"Mega",streams:[{url:"https://mp4.example/1080.mp4",format:"mp4",quality:"1080p"}]}]}]}
+            ]
+        """.trimIndent()
+
+        val allSubs = NativeMiruroParser.parseAllSubtitles(mediaHtml)
+        assertEquals(3, allSubs.size)
+        assertEquals(listOf("English", "Japanese", "Spanish"), allSubs.map { it.label })
+        assertEquals("Miruro • Dub", allSubs[2].sourceName)
+    }
 }

@@ -15,3 +15,6 @@
 
 5. **Mistakes Learned Log (`mistakes-learned.md`):**
    Whenever you make a coding mistake (such as using out-of-date code/APIs, missing test/runtime guards, or introducing a bug caught in CI or logs), add a very short, compact entry explaining what you learned to `mistakes-learned.md` in the repository root. Review `mistakes-learned.md` before making changes and never repeat the same mistake.
+
+6. **Backward Compatibility, Zero Data Loss & Post-Update Cleanup:**
+   All code, database, preference, and storage changes **must** be strictly backward compatible and **never** cause user data loss (always write explicit non-destructive Room migrations and preserve existing offline lists, watch history, watched episodes, downloads, and preferences). After every app version update (`BuildConfig.VERSION_CODE` change), the app must automatically clean temporary debugging logs and temporary pre-buffer caches on startup without touching any permanent user data.

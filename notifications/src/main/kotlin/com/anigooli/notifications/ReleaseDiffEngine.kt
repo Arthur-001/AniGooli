@@ -26,6 +26,10 @@ data class RemoteAnimeSnapshot(
     val airedEpisodeCount: Int,
     /** Direct related entries attached on AniList. */
     val relations: List<TrackedRelationItem>,
+    /** Episode numbers the user has already watched locally. */
+    val watchedEpisodeNumbers: Set<String> = emptySet(),
+    /** Highest episode number already watched in library or watch history. */
+    val highestWatchedEpisode: Int = 0,
 )
 
 /** Release notification events emitted by [ReleaseDiffEngine]. */
@@ -126,7 +130,9 @@ object ReleaseDiffEngine {
         }
 
         val events = ArrayList<ReleaseEvent>()
-        if (remote.airedEpisodeCount > previous.lastKnownAiredEpisode) {
+        if (remote.airedEpisodeCount > previous.lastKnownAiredEpisode &&
+            !isEpisodeAlreadyWatched(remote.airedEpisodeCount, remote)
+        ) {
             events.add(
                 ReleaseEvent.NewEpisode(
                     targetMediaId = remote.anilistId,
@@ -182,5 +188,14 @@ object ReleaseDiffEngine {
             updatedTracker = nextTracker.copy(knownRelationIdsJson = Json.encodeToString(mergedIds)),
             events = events,
         )
+    }
+
+    private fun isEpisodeAlreadyWatched(episodeNumber: Int, remote: RemoteAnimeSnapshot): Boolean {
+        if (episodeNumber <= remote.highestWatchedEpisode) return true
+        val targetStr = episodeNumber.toString()
+        return remote.watchedEpisodeNumbers.any { raw ->
+            val trimmed = raw.trim()
+            trimmed == targetStr || trimmed.toDoubleOrNull()?.toInt() == episodeNumber
+        }
     }
 }

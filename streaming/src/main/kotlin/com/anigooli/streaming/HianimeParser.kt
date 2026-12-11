@@ -164,28 +164,48 @@ object HianimeParser {
     }.getOrNull()
 
     /** Parses the deobfuscated ZokoAnime JSON payload into a [MediaCandidateList]. */
-    fun parseZokoEmbedJson(jsonText: String, embedUrl: String): MediaCandidateList {
+    fun parseZokoEmbedJson(
+        jsonText: String,
+        embedUrl: String,
+        sourceLabel: String = "HiAnime",
+    ): MediaCandidateList {
         val root = runCatching { json.parseToJsonElement(jsonText).jsonObject }.getOrNull()
             ?: return MediaCandidateList()
         val src = root["src"]?.jsonPrimitive?.content?.trim().orEmpty()
         if (!src.startsWith("http")) return MediaCandidateList()
 
-        val subtitles = root["subtitles"]?.jsonArray.orEmpty().mapNotNull { el ->
-            runCatching { el.jsonObject }.getOrNull()
-        }
-        val subtitleUrl = subtitles.firstOrNull {
-            it["default"]?.jsonPrimitive?.booleanOrNull == true
-        }?.get("src")?.jsonPrimitive?.content?.trim()
-            ?: subtitles.firstOrNull {
-                val label = it["label"]?.jsonPrimitive?.content.orEmpty()
-                label.contains("eng", ignoreCase = true)
-            }?.get("src")?.jsonPrimitive?.content?.trim()
-            ?: subtitles.firstOrNull()?.get("src")?.jsonPrimitive?.content?.trim()
-
         val referer = runCatching {
             val uri = URI(embedUrl)
             "${uri.scheme}://${uri.authority}/"
         }.getOrDefault("")
+
+        val subtitles = root["subtitles"]?.jsonArray.orEmpty().mapNotNull { el ->
+            runCatching { el.jsonObject }.getOrNull()
+        }
+        val allTracks = subtitles.mapNotNull { obj ->
+            val subSrc = obj["src"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (!subSrc.startsWith("http")) return@mapNotNull null
+            val label = obj["label"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val kind = obj["kind"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val isThumb = kind.equals("thumbnails", ignoreCase = true) ||
+                label.contains("thumb", ignoreCase = true) ||
+                label.contains("sprite", ignoreCase = true) ||
+                subSrc.contains("sprite", ignoreCase = true) ||
+                subSrc.contains("thumbnail", ignoreCase = true)
+            if (isThumb) return@mapNotNull null
+            SubtitleTrack(
+                url = subSrc,
+                label = label.ifBlank { "Subtitle" },
+                language = label,
+                sourceName = sourceLabel,
+                isDefault = obj["default"]?.jsonPrimitive?.booleanOrNull == true,
+                referer = referer,
+            )
+        }.distinctBy { it.url }
+
+        val subtitleUrl = allTracks.firstOrNull { it.isDefault }?.url
+            ?: allTracks.firstOrNull { it.label.contains("eng", ignoreCase = true) }?.url
+            ?: allTracks.firstOrNull()?.url
 
         return MediaCandidateList(
             candidates = listOf(
@@ -195,7 +215,8 @@ object HianimeParser {
                     format = if (src.contains(".m3u8", ignoreCase = true)) "hls" else "mp4",
                     quality = "auto",
                     referer = referer,
-                    subtitleUrl = subtitleUrl?.takeIf { it.startsWith("http") },
+                    subtitleUrl = subtitleUrl,
+                    subtitles = allTracks,
                 ),
             ),
         )

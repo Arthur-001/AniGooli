@@ -15,13 +15,18 @@ import com.anigooli.streaming.ExtractorConfig
 import com.anigooli.streaming.QualitySelector
 import com.anigooli.streaming.StreamSource
 import com.anigooli.streaming.StreamingRepository
+import com.anigooli.streaming.SubtitleTrack
 import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_BG_COLOR_ARGB
 import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_BG_OPACITY
 import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_FONT_SIZE_SP
+import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_LINE_SPACING
+import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_TEXT_COLOR_ARGB
 import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_VERTICAL_POSITION
 import com.imashnake.animite.api.preferences.DEFAULT_SUBTITLE_WIDTH_FRACTION
 import com.imashnake.animite.api.preferences.PreferencesRepository
+import com.imashnake.animite.api.preferences.SUBTITLE_EDGE_OUTLINE
 import com.imashnake.animite.api.preferences.SUBTITLE_FONT_SANS_SERIF
+import com.imashnake.animite.api.preferences.SUBTITLE_WEIGHT_MEDIUM
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +51,9 @@ private const val DEFAULT_SPEED = 1.0f
 private const val MIN_SUB_FONT_SP = 10f
 private const val MAX_SUB_FONT_SP = 48f
 private const val MIN_SUB_WIDTH_FRAC = 0.4f
+private const val MIN_SUB_LINE_SPACING = 1.0f
+private const val MAX_SUB_LINE_SPACING = 1.6f
+private const val MAX_SUB_DELAY_ABS_MS = 30_000L
 
 /** Resize/aspect-ratio modes cycled inside [PlayerScreen]. */
 enum class VideoAspectMode(val label: String, val media3ResizeMode: Int) {
@@ -68,6 +76,32 @@ enum class SubtitleFontOption(val id: String, val label: String) {
     }
 }
 
+/** Available subtitle font weights. */
+enum class SubtitleWeightOption(val id: String, val label: String) {
+    NORMAL("NORMAL", "Regular"),
+    MEDIUM("MEDIUM", "Medium"),
+    BOLD("BOLD", "Bold");
+
+    companion object {
+        /** Resolves [SubtitleWeightOption] from persisted [id], defaulting to [MEDIUM]. */
+        fun fromId(id: String): SubtitleWeightOption =
+            entries.firstOrNull { it.id == id } ?: MEDIUM
+    }
+}
+
+/** Available subtitle text edge styles. */
+enum class SubtitleEdgeStyle(val id: String, val label: String) {
+    OUTLINE("OUTLINE", "Outline"),
+    SHADOW("SHADOW", "Shadow"),
+    NONE("NONE", "None");
+
+    companion object {
+        /** Resolves [SubtitleEdgeStyle] from persisted [id], defaulting to [OUTLINE]. */
+        fun fromId(id: String): SubtitleEdgeStyle =
+            entries.firstOrNull { it.id == id } ?: OUTLINE
+    }
+}
+
 /** Persistent real-time subtitle appearance configuration. */
 data class SubtitleStyleConfig(
     /** Font family identifier. */
@@ -84,6 +118,14 @@ data class SubtitleStyleConfig(
     val backgroundColorArgb: Long = DEFAULT_SUBTITLE_BG_COLOR_ARGB,
     /** Opacity (`0f..1f`) of the subtitle background box. */
     val backgroundOpacity: Float = DEFAULT_SUBTITLE_BG_OPACITY,
+    /** ARGB color of the subtitle text. */
+    val textColorArgb: Long = DEFAULT_SUBTITLE_TEXT_COLOR_ARGB,
+    /** Edge style identifier (`OUTLINE`, `SHADOW`, `NONE`). */
+    val edgeStyleId: String = SUBTITLE_EDGE_OUTLINE,
+    /** Font weight identifier (`NORMAL`, `MEDIUM`, `BOLD`). */
+    val fontWeightId: String = SUBTITLE_WEIGHT_MEDIUM,
+    /** Line height multiplier (`1.0f..1.6f`). */
+    val lineSpacingMultiplier: Float = DEFAULT_SUBTITLE_LINE_SPACING,
 )
 
 /** Reactive UI state for the in-app Media3 gesture player. */
@@ -140,6 +182,16 @@ data class PlayerUiState(
     val activeSlotKey: String? = null,
     /** Parsed timed subtitle cues for the active video. */
     val subtitleCues: List<SubtitleCue> = emptyList(),
+    /** All available subtitle tracks across sources and local imports. */
+    val availableSubtitles: List<SubtitleTrack> = emptyList(),
+    /** Currently active subtitle track, or null if none selected/available. */
+    val selectedSubtitle: SubtitleTrack? = null,
+    /** True while fetching additional subtitle tracks across all streaming sources. */
+    val isFetchingSubtitles: Boolean = false,
+    /** Per-anime subtitle timing offset in ms (negative = earlier, positive = delayed). */
+    val subtitleDelayMs: Long = 0L,
+    /** Remembered preferred subtitle language/label for this anime. */
+    val preferredSubtitleLang: String? = null,
     /** Raw subtitle text cached for standalone subtitle download. */
     val rawSubtitleText: String? = null,
     /** Live-editable, persisted subtitle styling configuration. */
@@ -170,9 +222,11 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var subtitleLoadJob: Job? = null
+    private var subtitleFetchAllJob: Job? = null
     private var backgroundRefreshJob: Job? = null
     private val failoverMutex = Mutex()
     private val failedSourceUrls = LinkedHashSet<String>()
+    private val importedSubtitles = LinkedHashMap<String, String>()
     private var alternateProviderQueried = false
 
     @Volatile
@@ -268,11 +322,28 @@ class PlayerViewModel @Inject constructor(
                     opacity ?: DEFAULT_SUBTITLE_BG_OPACITY,
                 )
             }
-            combine(typographyAndLayout, backgroundStyle) { base, (bgEnabled, bgColor, bgOpacity) ->
+            val proTextStyle = combine(
+                preferencesRepository.subtitleTextColorArgb,
+                preferencesRepository.subtitleEdgeStyle,
+                preferencesRepository.subtitleFontWeight,
+                preferencesRepository.subtitleLineSpacing,
+            ) { textColor, edgeStyle, weight, lineSpacing ->
+                SubtitleStyleConfig(
+                    textColorArgb = textColor ?: DEFAULT_SUBTITLE_TEXT_COLOR_ARGB,
+                    edgeStyleId = edgeStyle ?: SUBTITLE_EDGE_OUTLINE,
+                    fontWeightId = weight ?: SUBTITLE_WEIGHT_MEDIUM,
+                    lineSpacingMultiplier = lineSpacing ?: DEFAULT_SUBTITLE_LINE_SPACING,
+                )
+            }
+            combine(typographyAndLayout, backgroundStyle, proTextStyle) { base, (bgEnabled, bgColor, bgOpacity), pro ->
                 base.copy(
                     backgroundEnabled = bgEnabled,
                     backgroundColorArgb = bgColor,
                     backgroundOpacity = bgOpacity,
+                    textColorArgb = pro.textColorArgb,
+                    edgeStyleId = pro.edgeStyleId,
+                    fontWeightId = pro.fontWeightId,
+                    lineSpacingMultiplier = pro.lineSpacingMultiplier,
                 )
             }.collect { style ->
                 _uiState.update { it.copy(subtitleStyle = style) }
@@ -292,6 +363,8 @@ class PlayerViewModel @Inject constructor(
             ?: payload.streamBundle?.actualAudioTrack
             ?: AudioTrack.JAPANESE
         val resolvedSubs = prefs?.subtitlesEnabled ?: true
+        val resolvedSubLang = prefs?.preferredSubtitleLang
+        val resolvedSubDelay = prefs?.subtitleDelayMs ?: 0L
         val epResumePos = payload.anilistId?.let {
             libraryRepository.getEpisodeResumePositionMs(it, payload.episode)
         } ?: 0L
@@ -305,6 +378,18 @@ class PlayerViewModel @Inject constructor(
         if (payload.isLocalFile) {
             preBufferManager.stopActivePreBuffer()
             val fileObj = payload.localVideoPath?.let(::File)
+            val localTracks = payload.localSubtitlePath?.takeIf { it.isNotBlank() }?.let { subPath ->
+                listOf(
+                    SubtitleTrack(
+                        url = subPath,
+                        label = File(subPath).nameWithoutExtension.ifBlank { "Local Subtitle" },
+                        sourceName = "Downloaded",
+                        isDefault = true,
+                        isLocal = true,
+                    ),
+                )
+            }.orEmpty()
+            val selectedLocalTrack = pickBestSubtitleTrack(localTracks, resolvedSubLang)
             AppLog.i(
                 VM_TAG,
                 "Init LOCAL playback ep=${payload.episode} exists=${fileObj?.exists()} " +
@@ -323,6 +408,10 @@ class PlayerViewModel @Inject constructor(
                 localSubtitlePath = payload.localSubtitlePath,
                 audioTrack = resolvedAudio,
                 isSubtitlesEnabled = resolvedSubs,
+                availableSubtitles = localTracks,
+                selectedSubtitle = selectedLocalTrack,
+                subtitleDelayMs = resolvedSubDelay,
+                preferredSubtitleLang = resolvedSubLang,
                 targetSeekPositionMs = resumePos,
                 preBufferState = PreBufferState(isEnabled = preBufferEnabled),
                 isPreBufferEnabled = preBufferEnabled,
@@ -348,12 +437,14 @@ class PlayerViewModel @Inject constructor(
         } else {
             rawActiveSource
         }
+        val initialTracks = collectOnlineSubtitleTracks(bundle, sources, activeSource)
+        val initialSelectedSub = pickBestSubtitleTrack(initialTracks, resolvedSubLang)
 
         AppLog.i(
             VM_TAG,
             "Init ONLINE playback ep=${payload.episode} quality=${activeSource?.qualityLabel} " +
                 "server=${activeSource?.serverName} sources=${sources.size} resume=${resumePos}ms " +
-                "preBufEnabled=$preBufferEnabled slot=$slotKey",
+                "preBufEnabled=$preBufferEnabled slot=$slotKey subs=${initialTracks.size}",
         )
 
         _uiState.value = PlayerUiState(
@@ -369,6 +460,10 @@ class PlayerViewModel @Inject constructor(
             selectedSource = activeSource,
             audioTrack = actualAudio,
             isSubtitlesEnabled = resolvedSubs,
+            availableSubtitles = initialTracks,
+            selectedSubtitle = initialSelectedSub,
+            subtitleDelayMs = resolvedSubDelay,
+            preferredSubtitleLang = resolvedSubLang,
             isDubFallback = bundle?.isDubFallback == true,
             targetSeekPositionMs = resumePos,
             preBufferState = preBufferManager.state.value,
@@ -395,6 +490,7 @@ class PlayerViewModel @Inject constructor(
             }
         }
         loadSubtitlesForCurrentSource()
+        fetchAllSubtitleSources(quiet = true)
 
         if (sources.size <= 1 && !payload.providerId.isNullOrBlank() && payload.anilistId != null) {
             quietRefreshBackupSources(
@@ -660,13 +756,13 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Toggles English subtitles ON/OFF and immediately persists the choice for this specific anime. */
+    /** Toggles subtitles ON/OFF and immediately persists the choice for this specific anime. */
     fun setSubtitlesEnabled(enabled: Boolean) {
         val current = _uiState.value
         _uiState.update {
             it.copy(
                 isSubtitlesEnabled = enabled,
-                statusBanner = if (enabled) "English Subtitles ON" else "Subtitles OFF",
+                statusBanner = if (enabled) "Subtitles ON" else "Subtitles OFF",
             )
         }
         val anilistId = current.anilistId ?: return
@@ -677,6 +773,129 @@ class PlayerViewModel @Inject constructor(
                 subtitlesEnabled = enabled,
             )
         }
+    }
+
+    /** Selects a specific subtitle [track], enables subtitles, and persists the language preference per anime. */
+    fun selectSubtitleTrack(track: SubtitleTrack) {
+        val current = _uiState.value
+        _uiState.update {
+            it.copy(
+                selectedSubtitle = track,
+                isSubtitlesEnabled = true,
+                preferredSubtitleLang = track.label,
+                statusBanner = "Subtitle: ${track.label}",
+            )
+        }
+        loadSubtitlesForCurrentSource()
+        val anilistId = current.anilistId ?: return
+        viewModelScope.launch {
+            libraryRepository.savePlaybackPrefs(
+                anilistId = anilistId,
+                audioTrack = current.audioTrack.name,
+                subtitlesEnabled = true,
+                preferredSubtitleLang = track.label,
+            )
+        }
+    }
+
+    /** Queries all streaming sources (Miruro & HiAnime, Sub & Dub) for subtitle tracks of the active episode. */
+    fun fetchAllSubtitleSources(quiet: Boolean = false) {
+        val current = _uiState.value
+        if (current.isLocalFile) return
+        val launchId = current.launchId
+        val episode = current.episode
+        subtitleFetchAllJob?.cancel()
+        subtitleFetchAllJob = viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingSubtitles = true) }
+            val fetched = streamingRepository.fetchAllEpisodeSubtitles(
+                anilistId = current.anilistId,
+                candidateTitles = listOf(current.animeTitle),
+                currentProviderId = current.providerId,
+                episode = episode,
+            )
+            val latest = _uiState.value
+            if (latest.launchId != launchId || latest.episode != episode) return@launch
+            val merged = (latest.availableSubtitles + fetched).distinctBy { it.url }
+            val newlySelected = latest.selectedSubtitle ?: pickBestSubtitleTrack(merged, latest.preferredSubtitleLang)
+            val shouldLoadCues = latest.selectedSubtitle == null && newlySelected != null
+            _uiState.update {
+                it.copy(
+                    availableSubtitles = merged,
+                    selectedSubtitle = newlySelected,
+                    isFetchingSubtitles = false,
+                    statusBanner = if (!quiet) {
+                        if (fetched.isNotEmpty()) {
+                            "Loaded ${merged.size} subtitle track(s)"
+                        } else {
+                            "No additional subtitles found"
+                        }
+                    } else {
+                        it.statusBanner
+                    },
+                )
+            }
+            if (shouldLoadCues) {
+                loadSubtitlesForCurrentSource()
+            }
+        }
+    }
+
+    /** Imports a user-selected local subtitle file (`.srt`, `.vtt`, `.ass`, `.ssa`, `.sbv`, `.sub`, `.ttml`, `.lrc`). */
+    fun importLocalSubtitle(displayName: String, bytes: ByteArray) {
+        val cleanName = displayName.trim().ifBlank { "Imported Subtitle" }
+        val decoded = SubtitleParser.decodeSubtitleBytes(bytes)
+        val cues = SubtitleParser.parse(decoded)
+        if (cues.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Unsupported or empty subtitle file") }
+            return
+        }
+        val trackUrl = "imported://${System.nanoTime()}/$cleanName"
+        importedSubtitles[trackUrl] = decoded
+        val importedTrack = SubtitleTrack(
+            url = trackUrl,
+            label = cleanName,
+            sourceName = "Imported",
+            isDefault = true,
+            isLocal = true,
+        )
+        val current = _uiState.value
+        val updatedTracks = (listOf(importedTrack) + current.availableSubtitles).distinctBy { it.url }
+        _uiState.update {
+            it.copy(
+                availableSubtitles = updatedTracks,
+                selectedSubtitle = importedTrack,
+                isSubtitlesEnabled = true,
+                subtitleCues = cues,
+                rawSubtitleText = decoded,
+                statusBanner = "Imported $cleanName (${cues.size} cues)",
+            )
+        }
+    }
+
+    /** Adjusts subtitle timing offset by [deltaMs] (negative = earlier, positive = delayed) and persists per anime. */
+    fun adjustSubtitleDelay(deltaMs: Long) {
+        setSubtitleDelayMs(_uiState.value.subtitleDelayMs + deltaMs)
+    }
+
+    /** Sets subtitle timing offset to [delayMs] clamped within ±30s and persists per anime. */
+    fun setSubtitleDelayMs(delayMs: Long) {
+        val current = _uiState.value
+        val clamped = delayMs.coerceIn(-MAX_SUB_DELAY_ABS_MS, MAX_SUB_DELAY_ABS_MS)
+        _uiState.update { it.copy(subtitleDelayMs = clamped) }
+        val anilistId = current.anilistId ?: return
+        viewModelScope.launch {
+            libraryRepository.savePlaybackPrefs(
+                anilistId = anilistId,
+                audioTrack = current.audioTrack.name,
+                subtitlesEnabled = current.isSubtitlesEnabled,
+                subtitleDelayMs = clamped,
+            )
+        }
+    }
+
+    /** Resets per-anime subtitle timing offset to `0ms`. */
+    fun resetSubtitleDelay() {
+        setSubtitleDelayMs(0L)
     }
 
     /** Loads the next or previous episode in [PlayerUiState.allEpisodes]. */
@@ -795,6 +1014,31 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setSubtitleBackgroundOpacity(clamped) }
     }
 
+    /** Updates subtitle text ARGB color in real time and persists. */
+    fun setSubtitleTextColor(argb: Long) {
+        _uiState.update { it.copy(subtitleStyle = it.subtitleStyle.copy(textColorArgb = argb)) }
+        viewModelScope.launch { preferencesRepository.setSubtitleTextColorArgb(argb) }
+    }
+
+    /** Updates subtitle edge style (`OUTLINE`, `SHADOW`, `NONE`) in real time and persists. */
+    fun setSubtitleEdgeStyle(edgeStyleId: String) {
+        _uiState.update { it.copy(subtitleStyle = it.subtitleStyle.copy(edgeStyleId = edgeStyleId)) }
+        viewModelScope.launch { preferencesRepository.setSubtitleEdgeStyle(edgeStyleId) }
+    }
+
+    /** Updates subtitle font weight (`NORMAL`, `MEDIUM`, `BOLD`) in real time and persists. */
+    fun setSubtitleFontWeight(weightId: String) {
+        _uiState.update { it.copy(subtitleStyle = it.subtitleStyle.copy(fontWeightId = weightId)) }
+        viewModelScope.launch { preferencesRepository.setSubtitleFontWeight(weightId) }
+    }
+
+    /** Updates subtitle line-height multiplier (`1.0..1.6`) in real time and persists. */
+    fun setSubtitleLineSpacing(multiplier: Float) {
+        val clamped = multiplier.coerceIn(MIN_SUB_LINE_SPACING, MAX_SUB_LINE_SPACING)
+        _uiState.update { it.copy(subtitleStyle = it.subtitleStyle.copy(lineSpacingMultiplier = clamped)) }
+        viewModelScope.launch { preferencesRepository.setSubtitleLineSpacing(clamped) }
+    }
+
     /** Resets all subtitle style settings to their default values and persists. */
     fun resetSubtitleStyle() {
         val defaults = SubtitleStyleConfig()
@@ -807,6 +1051,10 @@ class PlayerViewModel @Inject constructor(
             preferencesRepository.setSubtitleBackgroundEnabled(defaults.backgroundEnabled)
             preferencesRepository.setSubtitleBackgroundColorArgb(defaults.backgroundColorArgb)
             preferencesRepository.setSubtitleBackgroundOpacity(defaults.backgroundOpacity)
+            preferencesRepository.setSubtitleTextColorArgb(defaults.textColorArgb)
+            preferencesRepository.setSubtitleEdgeStyle(defaults.edgeStyleId)
+            preferencesRepository.setSubtitleFontWeight(defaults.fontWeightId)
+            preferencesRepository.setSubtitleLineSpacing(defaults.lineSpacingMultiplier)
         }
     }
 
@@ -843,32 +1091,59 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Downloads only the active episode's subtitle file into the device Downloads/AniGooli folder. */
-    fun downloadSubtitleOnly() {
+    /** Downloads [track] (or the currently active subtitle) to `Downloads/AniGooli` for the user's Files app. */
+    fun downloadSubtitleTrack(track: SubtitleTrack? = null) {
         val current = _uiState.value
+        val targetTrack = track ?: current.selectedSubtitle
         viewModelScope.launch {
-            val subUrl = current.selectedSource?.subtitleUrl?.takeIf { it.isNotBlank() }
-            val ext = detectSubtitleExtension(subUrl ?: current.localSubtitlePath.orEmpty())
-            val rawText = current.rawSubtitleText?.takeIf { it.isNotBlank() } ?: withContext(Dispatchers.IO) {
-                if (current.isLocalFile) {
-                    val path = current.localSubtitlePath?.takeIf { it.isNotBlank() } ?: return@withContext null
-                    runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
-                } else {
-                    val source = current.selectedSource ?: return@withContext null
-                    val url = subUrl ?: return@withContext null
-                    fetchSubtitleText(url, current.userAgent, source.referer, source.origin)
-                        ?: fetchSubtitleText(url, current.userAgent, "", "")
+            val rawText = when {
+                targetTrack != null && targetTrack.url.startsWith("imported://") -> {
+                    importedSubtitles[targetTrack.url]
+                }
+                targetTrack != null && targetTrack.isLocal -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching { File(targetTrack.url).readText(Charsets.UTF_8) }.getOrNull()
+                    }
+                }
+                targetTrack != null && targetTrack == current.selectedSubtitle && !current.rawSubtitleText.isNullOrBlank() -> {
+                    current.rawSubtitleText
+                }
+                targetTrack != null -> {
+                    withContext(Dispatchers.IO) {
+                        fetchSubtitleText(targetTrack.url, current.userAgent, targetTrack.referer, targetTrack.origin)
+                            ?: fetchSubtitleText(targetTrack.url, current.userAgent, "", "")
+                    }
+                }
+                else -> {
+                    val subUrl = current.selectedSource?.subtitleUrl?.takeIf { it.isNotBlank() }
+                    current.rawSubtitleText?.takeIf { it.isNotBlank() } ?: withContext(Dispatchers.IO) {
+                        if (current.isLocalFile) {
+                            val path = current.localSubtitlePath?.takeIf { it.isNotBlank() } ?: return@withContext null
+                            runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
+                        } else {
+                            val source = current.selectedSource ?: return@withContext null
+                            val url = subUrl ?: return@withContext null
+                            fetchSubtitleText(url, current.userAgent, source.referer, source.origin)
+                                ?: fetchSubtitleText(url, current.userAgent, "", "")
+                        }
+                    }
                 }
             }
             if (rawText.isNullOrBlank()) {
                 _uiState.update { it.copy(statusBanner = "No subtitle available to download") }
                 return@launch
             }
+            val sourceUrlOrPath = targetTrack?.url
+                ?: current.selectedSource?.subtitleUrl
+                ?: current.localSubtitlePath
+                ?: ""
+            val ext = detectSubtitleExtension(sourceUrlOrPath)
             val result = downloadRepository.saveSubtitleFile(
                 animeTitle = current.animeTitle,
                 episodeNumber = current.episode,
                 extension = ext,
                 content = rawText,
+                languageLabel = targetTrack?.label,
             )
             result.onSuccess { savedPath ->
                 _uiState.update { it.copy(statusBanner = "Subtitle saved to $savedPath") }
@@ -880,9 +1155,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** Downloads only the active episode's subtitle file into the device Downloads/AniGooli folder. */
+    fun downloadSubtitleOnly() {
+        downloadSubtitleTrack(null)
+    }
+
     /** Opens the currently playing video (online or local) in external MPV (`is.xyz.mpv`). */
     fun openInMpv(): Boolean {
         val current = _uiState.value
+        val activeSubUrl = current.selectedSubtitle?.url?.takeIf { !current.selectedSubtitle.isLocal }
+            ?: current.selectedSource?.subtitleUrl
         return if (current.isLocalFile) {
             val path = current.localVideoPath ?: return false
             externalPlayerLauncher.launchMpv(
@@ -900,7 +1182,7 @@ class PlayerViewModel @Inject constructor(
                 referer = source.referer,
                 origin = source.origin,
                 audioUrl = source.audioUrl,
-                subtitleUrl = if (current.isSubtitlesEnabled) source.subtitleUrl else null,
+                subtitleUrl = if (current.isSubtitlesEnabled) activeSubUrl else null,
             )
         }
     }
@@ -941,12 +1223,18 @@ class PlayerViewModel @Inject constructor(
             preferredAudioName = audioTrack.name,
         )
         if (cachedLaunch != null && (cachedLaunch.isComplete || cachedLaunch.coversPosition(preservePositionMs))) {
+            val cachedTracks = collectOnlineSubtitleTracks(null, listOf(cachedLaunch.source), cachedLaunch.source)
+            val chosenSub = pickBestSubtitleTrack(cachedTracks, _uiState.value.preferredSubtitleLang)
             _uiState.update {
                 it.copy(
                     episode = episode,
                     sources = listOf(cachedLaunch.source),
                     selectedSource = cachedLaunch.source,
                     audioTrack = AudioTrack.safeValueOf(cachedLaunch.meta.audioTrack),
+                    availableSubtitles = cachedTracks,
+                    selectedSubtitle = chosenSub,
+                    subtitleCues = emptyList(),
+                    rawSubtitleText = null,
                     isDubFallback = false,
                     targetSeekPositionMs = preservePositionMs,
                     activeSlotKey = cachedLaunch.slotKey,
@@ -955,6 +1243,7 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             loadSubtitlesForCurrentSource()
+            fetchAllSubtitleSources(quiet = true)
             if (preBufEnabled) {
                 preBufferManager.startPreBuffer(
                     slotKey = cachedLaunch.slotKey,
@@ -993,12 +1282,18 @@ class PlayerViewModel @Inject constructor(
                 audioTrack = bundle.actualAudioTrack.name,
             )
             val resolvedSource = preBufferManager.resolveReusableSource(slotKey, bundle.selectedSource)
+            val tracks = collectOnlineSubtitleTracks(bundle, bundle.sources, resolvedSource)
+            val chosenSub = pickBestSubtitleTrack(tracks, _uiState.value.preferredSubtitleLang)
             _uiState.update {
                 it.copy(
                     episode = episode,
                     sources = bundle.sources,
                     selectedSource = resolvedSource,
                     audioTrack = bundle.actualAudioTrack,
+                    availableSubtitles = tracks,
+                    selectedSubtitle = chosenSub,
+                    subtitleCues = emptyList(),
+                    rawSubtitleText = null,
                     isDubFallback = bundle.isDubFallback,
                     targetSeekPositionMs = preservePositionMs,
                     activeSlotKey = slotKey,
@@ -1010,6 +1305,7 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             loadSubtitlesForCurrentSource()
+            fetchAllSubtitleSources(quiet = true)
             if (preBufEnabled) {
                 val backups = StreamFailoverPolicy.sameQualityBackups(resolvedSource, bundle.sources)
                 preBufferManager.startPreBuffer(
@@ -1024,7 +1320,11 @@ class PlayerViewModel @Inject constructor(
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            val cached = preBufferManager.findCachedSourceForEpisode(anilistId, episode)
+            val cached = preBufferManager.findCachedSourceForEpisode(
+                anilistId = anilistId,
+                episode = episode,
+                preferredAudioName = audioTrack.name,
+            )
             if (cached != null) {
                 val slotKey = PreBufferPolicy.slotKey(
                     anilistId = anilistId,
@@ -1099,35 +1399,120 @@ class PlayerViewModel @Inject constructor(
         val current = _uiState.value
         subtitleLoadJob = viewModelScope.launch {
             val (rawText, cues) = withContext(Dispatchers.IO) {
-                if (current.isLocalFile) {
-                    val path = current.localSubtitlePath?.takeIf { it.isNotBlank() }
-                        ?: return@withContext (null to emptyList())
-                    val text = runCatching { File(path).readText(Charsets.UTF_8) }.getOrNull()
-                    text to (text?.let { SubtitleParser.parse(it) } ?: emptyList())
-                } else {
-                    val source = current.selectedSource ?: return@withContext (null to emptyList())
-                    val subUrl = source.subtitleUrl?.takeIf { it.isNotBlank() }
-                        ?: return@withContext (null to emptyList())
-                    val raw = fetchSubtitleText(
-                        url = subUrl,
-                        userAgent = current.userAgent,
-                        referer = source.referer,
-                        origin = source.origin,
-                    ) ?: fetchSubtitleText(
-                        url = subUrl,
-                        userAgent = current.userAgent,
-                        referer = "",
-                        origin = "",
-                    )
-                    if (raw.isNullOrBlank()) {
-                        null to emptyList()
-                    } else {
-                        raw to SubtitleParser.parse(raw)
+                val track = current.selectedSubtitle
+                when {
+                    track != null && track.url.startsWith("imported://") -> {
+                        val importedRaw = importedSubtitles[track.url]
+                        importedRaw to (importedRaw?.let { SubtitleParser.parse(it) } ?: emptyList())
+                    }
+                    track != null && track.isLocal -> {
+                        val bytes = runCatching { File(track.url).readBytes() }.getOrNull()
+                        val text = bytes?.let { SubtitleParser.decodeSubtitleBytes(it) }
+                        text to (text?.let { SubtitleParser.parse(it) } ?: emptyList())
+                    }
+                    track != null -> {
+                        val raw = fetchSubtitleText(
+                            url = track.url,
+                            userAgent = current.userAgent,
+                            referer = track.referer,
+                            origin = track.origin,
+                        ) ?: fetchSubtitleText(
+                            url = track.url,
+                            userAgent = current.userAgent,
+                            referer = "",
+                            origin = "",
+                        )
+                        if (raw.isNullOrBlank()) {
+                            null to emptyList()
+                        } else {
+                            raw to SubtitleParser.parse(raw)
+                        }
+                    }
+                    current.isLocalFile -> {
+                        val path = current.localSubtitlePath?.takeIf { it.isNotBlank() }
+                            ?: return@withContext (null to emptyList())
+                        val bytes = runCatching { File(path).readBytes() }.getOrNull()
+                        val text = bytes?.let { SubtitleParser.decodeSubtitleBytes(it) }
+                        text to (text?.let { SubtitleParser.parse(it) } ?: emptyList())
+                    }
+                    else -> {
+                        val source = current.selectedSource ?: return@withContext (null to emptyList())
+                        val subUrl = source.subtitleUrl?.takeIf { it.isNotBlank() }
+                            ?: return@withContext (null to emptyList())
+                        val raw = fetchSubtitleText(
+                            url = subUrl,
+                            userAgent = current.userAgent,
+                            referer = source.referer,
+                            origin = source.origin,
+                        ) ?: fetchSubtitleText(
+                            url = subUrl,
+                            userAgent = current.userAgent,
+                            referer = "",
+                            origin = "",
+                        )
+                        if (raw.isNullOrBlank()) {
+                            null to emptyList()
+                        } else {
+                            raw to SubtitleParser.parse(raw)
+                        }
                     }
                 }
             }
             _uiState.update { it.copy(subtitleCues = cues, rawSubtitleText = rawText) }
         }
+    }
+
+    private fun collectOnlineSubtitleTracks(
+        bundle: EpisodeStreamBundle?,
+        sources: List<StreamSource>,
+        activeSource: StreamSource?,
+    ): List<SubtitleTrack> {
+        val list = ArrayList<SubtitleTrack>()
+        bundle?.subtitles?.let { list.addAll(it) }
+        activeSource?.subtitles?.let { list.addAll(it) }
+        sources.forEach { src ->
+            list.addAll(src.subtitles)
+            val fallbackUrl = src.subtitleUrl?.takeIf { it.isNotBlank() }
+            if (fallbackUrl != null && list.none { it.url == fallbackUrl }) {
+                list.add(
+                    SubtitleTrack(
+                        url = fallbackUrl,
+                        label = "English",
+                        language = "en",
+                        sourceName = src.serverName,
+                        isDefault = true,
+                        referer = src.referer,
+                        origin = src.origin,
+                    ),
+                )
+            }
+        }
+        return list.distinctBy { it.url }
+    }
+
+    private fun pickBestSubtitleTrack(
+        tracks: List<SubtitleTrack>,
+        preferredLang: String?,
+    ): SubtitleTrack? {
+        if (tracks.isEmpty()) return null
+        if (!preferredLang.isNullOrBlank()) {
+            tracks.firstOrNull {
+                it.label.equals(preferredLang, ignoreCase = true) ||
+                    it.language.equals(preferredLang, ignoreCase = true)
+            }?.let { return it }
+            tracks.firstOrNull {
+                it.label.contains(preferredLang, ignoreCase = true)
+            }?.let { return it }
+        }
+        return tracks.firstOrNull {
+            it.isDefault && (
+                it.label.contains("eng", ignoreCase = true) ||
+                    it.language.startsWith("en", ignoreCase = true)
+                )
+        } ?: tracks.firstOrNull {
+            it.label.contains("eng", ignoreCase = true) ||
+                it.language.startsWith("en", ignoreCase = true)
+        } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
     }
 
     private fun detectSubtitleExtension(urlOrPath: String): String {

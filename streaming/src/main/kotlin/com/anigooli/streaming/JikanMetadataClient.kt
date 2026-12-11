@@ -253,7 +253,9 @@ class JikanMetadataClient @Inject constructor(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     val ms = (System.nanoTime() - startNs) / NANOS_PER_MS
-                    AppLog.w(LogChannel.API, JIKAN_TAG, "GET $endpoint failed (${ms}ms): ${e.message}", e)
+                    if (!call.isCanceled()) {
+                        AppLog.w(LogChannel.API, JIKAN_TAG, "GET $endpoint failed (${ms}ms): ${e.message}", e)
+                    }
                     if (cont.isActive) {
                         cont.resumeWithException(e)
                     }

@@ -430,7 +430,8 @@ class LibraryRepository @Inject constructor(
     fun observePlaybackPrefs(anilistId: Int): Flow<AnimePlaybackPrefsEntity?> =
         dao.observePlaybackPrefs(anilistId)
 
-    /** Saves per-anime audio track, subtitles flag, and optional quality/episode/position/censorship memory. */
+    /** Saves per-anime audio track, subtitles flag, and optional quality/episode/position/censorship/subtitle memory. */
+    @Suppress("LongParameterList")
     suspend fun savePlaybackPrefs(
         anilistId: Int,
         audioTrack: String,
@@ -439,6 +440,8 @@ class LibraryRepository @Inject constructor(
         lastEpisode: String? = null,
         lastPositionMs: Long? = null,
         censorshipVersion: String? = null,
+        preferredSubtitleLang: String? = null,
+        subtitleDelayMs: Long? = null,
     ) = withContext(Dispatchers.IO) {
         val current = dao.getPlaybackPrefs(anilistId)
         dao.upsertPlaybackPrefs(
@@ -450,6 +453,8 @@ class LibraryRepository @Inject constructor(
                 lastEpisode = lastEpisode ?: current?.lastEpisode,
                 lastPositionMs = lastPositionMs ?: current?.lastPositionMs ?: 0L,
                 censorshipVersion = censorshipVersion ?: current?.censorshipVersion,
+                preferredSubtitleLang = preferredSubtitleLang ?: current?.preferredSubtitleLang,
+                subtitleDelayMs = subtitleDelayMs ?: current?.subtitleDelayMs ?: 0L,
                 updatedAt = System.currentTimeMillis(),
             )
         )

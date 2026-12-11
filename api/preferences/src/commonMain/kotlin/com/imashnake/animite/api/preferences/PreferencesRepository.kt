@@ -60,6 +60,22 @@ const val DEFAULT_SUBTITLE_WIDTH_FRACTION = 0.9f
 const val DEFAULT_SUBTITLE_BG_COLOR_ARGB = 0xFF000000L
 /** Default subtitle background opacity (0..1). */
 const val DEFAULT_SUBTITLE_BG_OPACITY = 0.65f
+/** Default subtitle text ARGB color (white). */
+const val DEFAULT_SUBTITLE_TEXT_COLOR_ARGB = 0xFFFFFFFFL
+/** Subtitle edge style: crisp dark outline. */
+const val SUBTITLE_EDGE_OUTLINE = "OUTLINE"
+/** Subtitle edge style: drop shadow. */
+const val SUBTITLE_EDGE_SHADOW = "SHADOW"
+/** Subtitle edge style: no outline or shadow. */
+const val SUBTITLE_EDGE_NONE = "NONE"
+/** Subtitle font weight: normal/regular. */
+const val SUBTITLE_WEIGHT_NORMAL = "NORMAL"
+/** Subtitle font weight: medium. */
+const val SUBTITLE_WEIGHT_MEDIUM = "MEDIUM"
+/** Subtitle font weight: bold. */
+const val SUBTITLE_WEIGHT_BOLD = "BOLD"
+/** Default subtitle line-height multiplier. */
+const val DEFAULT_SUBTITLE_LINE_SPACING = 1.28f
 
 /**
  * Stores API-specific state in an on-disk cache, and exposes the values as a Flow.
@@ -518,6 +534,44 @@ class PreferencesRepository internal constructor(
     /** Persists subtitle background opacity (0..1). */
     suspend fun setSubtitleBackgroundOpacity(opacity: Float) {
         dataStore.setValue(subtitleBackgroundOpacityKey, opacity.coerceIn(0f, 1f))
+    }
+
+    private val subtitleTextColorArgbKey = longPreferencesKey("subtitle_text_color_argb")
+    /** Saved subtitle text ARGB color as Long. */
+    val subtitleTextColorArgb = dataStore.getValue(
+        subtitleTextColorArgbKey,
+        DEFAULT_SUBTITLE_TEXT_COLOR_ARGB,
+    )
+    /** Persists subtitle text ARGB color as Long. */
+    suspend fun setSubtitleTextColorArgb(argb: Long) {
+        dataStore.setValue(subtitleTextColorArgbKey, argb)
+    }
+
+    private val subtitleEdgeStyleKey = stringPreferencesKey("subtitle_edge_style")
+    /** Saved subtitle edge style identifier (`OUTLINE`, `SHADOW`, `NONE`). */
+    val subtitleEdgeStyle = dataStore.getValue(subtitleEdgeStyleKey, SUBTITLE_EDGE_OUTLINE)
+    /** Persists subtitle edge style identifier. */
+    suspend fun setSubtitleEdgeStyle(edgeStyle: String) {
+        dataStore.setValue(subtitleEdgeStyleKey, edgeStyle)
+    }
+
+    private val subtitleFontWeightKey = stringPreferencesKey("subtitle_font_weight")
+    /** Saved subtitle font weight identifier (`NORMAL`, `MEDIUM`, `BOLD`). */
+    val subtitleFontWeight = dataStore.getValue(subtitleFontWeightKey, SUBTITLE_WEIGHT_MEDIUM)
+    /** Persists subtitle font weight identifier. */
+    suspend fun setSubtitleFontWeight(fontWeight: String) {
+        dataStore.setValue(subtitleFontWeightKey, fontWeight)
+    }
+
+    private val subtitleLineSpacingKey = floatPreferencesKey("subtitle_line_spacing")
+    /** Saved subtitle line-height multiplier (1.0..1.6). */
+    val subtitleLineSpacing = dataStore.getValue(
+        subtitleLineSpacingKey,
+        DEFAULT_SUBTITLE_LINE_SPACING,
+    )
+    /** Persists subtitle line-height multiplier (1.0..1.6). */
+    suspend fun setSubtitleLineSpacing(multiplier: Float) {
+        dataStore.setValue(subtitleLineSpacingKey, multiplier.coerceIn(1.0f, 1.6f))
     }
 
     private val debuggingLogsEnabledKey = booleanPreferencesKey("debugging_logs_enabled")

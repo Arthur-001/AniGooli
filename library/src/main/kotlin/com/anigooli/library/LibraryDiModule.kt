@@ -58,6 +58,17 @@ object LibraryDiModule {
         }
     }
 
+    private val migration4To5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE anime_playback_prefs ADD COLUMN preferredSubtitleLang TEXT DEFAULT NULL"
+            )
+            db.execSQL(
+                "ALTER TABLE anime_playback_prefs ADD COLUMN subtitleDelayMs INTEGER NOT NULL DEFAULT 0"
+            )
+        }
+    }
+
     /** Builds or opens [LibraryDatabase] and seeds default genres on initial creation. */
     @Provides
     @Singleton
@@ -69,7 +80,7 @@ object LibraryDiModule {
             context,
             LibraryDatabase::class.java,
             "anigooli_library.db",
-        ).addMigrations(migration1To2, migration2To3, migration3To4).addCallback(
+        ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5).addCallback(
             object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)
