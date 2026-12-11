@@ -43,12 +43,14 @@ object SubtitleParser {
     )
     private val assDialogueRegex = Regex(
         """^Dialogue:\s*\d+,(\d+):(\d{2}):(\d{2})[.:](\d{1,3}),(\d+):(\d{2}):(\d{2})[.:](\d{1,3}),[^,]*,[^,]*,\d+,\d+,\d+,[^,]*,(.*)$""",
+        RegexOption.MULTILINE,
     )
     private val sbvTimingRegex = Regex(
         """^(\d{1,2}):(\d{2}):(\d{2})\.(\d{1,3}),(\d{1,2}):(\d{2}):(\d{2})\.(\d{1,3})$""",
+        RegexOption.MULTILINE,
     )
-    private val microDvdRegex = Regex("""^\{(\d+)\}\{(\d+)\}(.+)$""")
-    private val lrcLineRegex = Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$""")
+    private val microDvdRegex = Regex("""^\{(\d+)\}\{(\d+)\}(.+)$""", RegexOption.MULTILINE)
+    private val lrcLineRegex = Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$""", RegexOption.MULTILINE)
     private val ttmlParagraphRegex = Regex(
         """<p\b([^>]*)>(.*?)</p>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),

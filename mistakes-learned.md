@@ -9,3 +9,5 @@ Keep entries short, compact, and actionable. Review before making code changes a
 - **MediaMuxer + MPEG-TS Annex-B:** Feeding H.264 Annex-B samples from `MediaExtractor(.ts)` into `MediaMuxer(MUXER_OUTPUT_MPEG_4)` produces MP4s that stall ExoPlayer/`MediaCodec` (while MPV still plays them); keep single-track HLS downloads as clean `.ts` instead of remuxing.
 - **Gradle Compilation Before Push:** Verify parameter names and signatures across helper calls (e.g., `verifiedAudio` parameter in `DiskPreBufferStore`) carefully before pushing to CI.
 - **Module Dependency & Import Check:** When adding `AppLog`/`LogChannel` to a module for the first time (e.g., `profile`, `library`), always verify `implementation(projects.core.logging)` in that module's `build.gradle.kts` and the Kotlin `import` in the target file.
+- **Kotlin Elvis + `if/else` Precedence:** Parenthesize `?: (if (...) a else null) ?: return null` so the trailing `?:` applies to the whole `if/else` expression.
+- **Multi-line `Regex.containsMatchIn`:** Always pass `RegexOption.MULTILINE` when matching `^...$` patterns against multi-line strings.
