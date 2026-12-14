@@ -13,6 +13,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -194,6 +195,7 @@ class PlayerActivity : Hilt_PlayerActivity() {
     private val viewModel: PlayerViewModel by viewModels()
     private var initialBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     private var isInPipModeState = mutableStateOf(false)
+    private var isPlaybackActiveForPip: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -214,6 +216,7 @@ class PlayerActivity : Hilt_PlayerActivity() {
                     viewModel = viewModel,
                     onAdjustBrightness = ::setWindowBrightness,
                     onEnterPip = ::enterPip,
+                    onPlaybackActiveForPipChanged = { active -> isPlaybackActiveForPip = active },
                     onBack = {
                         AppLog.i(TAG, "User pressed Back exit")
                         finish()
@@ -225,7 +228,15 @@ class PlayerActivity : Hilt_PlayerActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        enterPip()
+        if (
+            PlayerLifecyclePolicy.shouldEnterPipOnUserLeave(
+                isFinishing = isFinishing,
+                isInPipMode = isInPictureInPictureMode,
+                isPlaybackActive = isPlaybackActiveForPip,
+            )
+        ) {
+            enterPip()
+        }
     }
 
     override fun onPictureInPictureModeChanged(
@@ -278,9 +289,11 @@ private fun PlayerScreen(
     viewModel: PlayerViewModel,
     onAdjustBrightness: (Float) -> Unit,
     onEnterPip: () -> Unit,
+    onPlaybackActiveForPipChanged: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
@@ -296,16 +309,6 @@ private fun PlayerScreen(
         )
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.ensurePreBufferRunning()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     val exoPlayer = remember(state.isLocalFile) {
         buildConfiguredExoPlayer(
             context = context,
@@ -315,6 +318,7 @@ private fun PlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(false) }
+    var hasStoppedForExit by remember(exoPlayer) { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -395,6 +399,74 @@ private fun PlayerScreen(
         }
     }
 
+    fun saveProgressNow() {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+        if (hasCheckedInitialEnd || pos > 0L) {
+            viewModel.savePlaybackProgress(
+                positionMs = pos,
+                durationMs = maxOf(exoPlayer.duration.coerceAtLeast(0L), knownDurationMs),
+                activeWatchDeltaMs = pendingActiveWatchMs,
+            )
+            pendingActiveWatchMs = 0L
+        }
+    }
+
+    fun stopPlayerForExit() {
+        if (hasStoppedForExit) {
+            return
+        }
+        hasStoppedForExit = true
+        saveProgressNow()
+        exoPlayer.playWhenReady = false
+        exoPlayer.pause()
+        exoPlayer.stop()
+        isPlaying = false
+        onPlaybackActiveForPipChanged(false)
+    }
+
+    fun canAutoStartNow(): Boolean = !hasStoppedForExit && PlayerLifecyclePolicy.canAutoStartPlayback(
+        lifecycleState = lifecycleOwner.lifecycle.currentState,
+        isFinishing = activity?.isFinishing == true,
+    )
+
+    BackHandler {
+        if (showSubtitleStylePanel) {
+            showSubtitleStylePanel = false
+        } else {
+            stopPlayerForExit()
+            onBack()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            val finishing = activity?.isFinishing == true
+            when (PlayerLifecyclePolicy.actionForEvent(event, finishing)) {
+                LifecyclePlaybackAction.STOP -> {
+                    AppLog.i(TAG, "Lifecycle $event (finishing=$finishing) -> stopping playback")
+                    stopPlayerForExit()
+                }
+                LifecyclePlaybackAction.PAUSE -> {
+                    if (!hasStoppedForExit) {
+                        AppLog.i(TAG, "Lifecycle $event -> pausing playback (player not visible)")
+                        saveProgressNow()
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
+                        isPlaying = false
+                        onPlaybackActiveForPipChanged(false)
+                    }
+                }
+                LifecyclePlaybackAction.NONE -> {
+                    if (event == Lifecycle.Event.ON_RESUME && !finishing) {
+                        viewModel.ensurePreBufferRunning()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun maxOfflineSeekMs(): Long {
         val total = maxOf(durationMs, knownDurationMs)
         val frac = latestState.preBufferState.progressFraction
@@ -440,11 +512,11 @@ private fun PlayerScreen(
             playerErrorText = null
             exoPlayer.seekTo(clamped)
             exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
+            exoPlayer.playWhenReady = canAutoStartNow()
         } else {
             exoPlayer.seekTo(clamped)
             if (wasEnded) {
-                exoPlayer.playWhenReady = true
+                exoPlayer.playWhenReady = canAutoStartNow()
             }
         }
         currentPosMs = clamped
@@ -456,6 +528,11 @@ private fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                onPlaybackActiveForPipChanged(exoPlayer.playWhenReady && !hasStoppedForExit)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                onPlaybackActiveForPipChanged(playWhenReady && !hasStoppedForExit)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -485,7 +562,7 @@ private fun PlayerScreen(
                     if (!hasCheckedInitialEnd && latestState.targetSeekPositionMs > 0L) {
                         hasCheckedInitialEnd = true
                         exoPlayer.seekTo(0L)
-                        exoPlayer.playWhenReady = true
+                        exoPlayer.playWhenReady = canAutoStartNow()
                         currentPosMs = 0L
                     } else if (
                         !latestState.isLocalFile &&
@@ -535,14 +612,10 @@ private fun PlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            if (hasCheckedInitialEnd || exoPlayer.currentPosition > 0L) {
-                viewModel.savePlaybackProgress(
-                    positionMs = exoPlayer.currentPosition,
-                    durationMs = maxOf(exoPlayer.duration.coerceAtLeast(0L), knownDurationMs),
-                    activeWatchDeltaMs = pendingActiveWatchMs,
-                )
+            if (!hasStoppedForExit) {
+                saveProgressNow()
             }
-            pendingActiveWatchMs = 0L
+            onPlaybackActiveForPipChanged(false)
             exoPlayer.removeListener(listener)
             exoPlayer.removeAnalyticsListener(eventLogger)
             exoPlayer.release()
@@ -577,6 +650,9 @@ private fun PlayerScreen(
         localRecoveryAttempt,
         retryNonce,
     ) {
+        if (hasStoppedForExit || activity?.isFinishing == true) {
+            return@LaunchedEffect
+        }
         playerErrorText = null
         if (state.isLocalFile) {
             val path = state.localVideoPath ?: return@LaunchedEffect
@@ -597,7 +673,9 @@ private fun PlayerScreen(
             } else {
                 exoPlayer.setMediaSource(finalSource)
             }
-            exoPlayer.playWhenReady = true
+            val allowPlay = canAutoStartNow()
+            exoPlayer.playWhenReady = allowPlay
+            onPlaybackActiveForPipChanged(allowPlay)
             exoPlayer.prepare()
         } else {
             val source = state.selectedSource ?: return@LaunchedEffect
@@ -634,7 +712,9 @@ private fun PlayerScreen(
             } else {
                 exoPlayer.setMediaSource(finalSource)
             }
-            exoPlayer.playWhenReady = true
+            val allowPlay = canAutoStartNow()
+            exoPlayer.playWhenReady = allowPlay
+            onPlaybackActiveForPipChanged(allowPlay)
             exoPlayer.prepare()
         }
     }
@@ -1108,7 +1188,10 @@ private fun PlayerScreen(
                     currentPosMs = currentPosMs,
                     durationMs = maxOf(durationMs, knownDurationMs),
                     bufferedPosMs = bufferedPosMs,
-                    onBack = onBack,
+                    onBack = {
+                        stopPlayerForExit()
+                        onBack()
+                    },
                     onPlayPause = {
                         if (exoPlayer.playbackState == Player.STATE_IDLE || playerErrorText != null) {
                             eventLogger.logUiAction("play_retry")
